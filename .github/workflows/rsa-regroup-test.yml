@@ -2,7 +2,7 @@ name: Joint-regroup RSA permutation checks
 on:
   workflow_dispatch:
   push:
-    paths: ['scripts/cross_dataset_rsa_regroup_test.py','tests/cloud_rsa_regroup_test.py','.github/workflows/rsa-regroup-test.yml']
+    paths: ['scripts/cross_dataset_rsa_regroup_test.py','tests/cloud_rsa_regroup_test.py','tests/cloud_rsa_regroup_restore.py','.github/workflows/rsa-regroup-test.yml']
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -16,3 +16,5 @@ jobs:
           cache-dependency-path: requirements-paper-classification.txt
       - run: python -m pip install -r requirements-paper-classification.txt
       - run: MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python tests/cloud_rsa_regroup_test.py
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python tests/cloud_rsa_regroup_restore.py

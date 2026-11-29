@@ -79,7 +79,7 @@ def restore(meta,post,pre,fit,val,mode,inp,source,manifest,device):
     model=c.make_vae(z.shape[1],min(8,z.shape[1]-1)).to(device)
     model.load_state_dict(saved['weights']);model.eval()
     embeddings=c.embeddings(model,z,device)
-    bix=c.balanced_sample(meta,np.concatenate([fit,val]),12000,c.SEED)
+    bix=c.balanced_sample(meta,np.sort(np.concatenate([fit,val])),12000,c.SEED)
     pt=c.SharedTransform().fit(pre[bix],ds[bix]);pre_scaled=pt.transform(pre,ds)
     return z,pca,model,embeddings,pre_scaled
 
@@ -205,6 +205,7 @@ def main():
         if file_digest(ROOT/filename)!=original_protocol['code'][filename]:
             raise ValueError('Original scientific code changed: '+filename)
     if manifest['status']!='completed':raise ValueError('Original completed run required')
+    verify(source,manifest,'heldout_summary.csv')
     store=ImmutableStore(source.parent/'cross_dataset_rsa_task1_regrouped',CAP)
     protocol=dict(version=1,source_complete_sha256=file_digest(source/'complete.json'),permutations=PERMUTATIONS,
         retest_code_sha256=file_digest(Path(__file__)),source_core_sha256=file_digest(ROOT/'scripts/cross_dataset_rsa_core.py'),
