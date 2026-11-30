@@ -79,7 +79,8 @@ def restore(meta,post,pre,fit,val,mode,inp,source,manifest,device):
     model=c.make_vae(z.shape[1],min(8,z.shape[1]-1)).to(device)
     model.load_state_dict(saved['weights']);model.eval()
     embeddings=c.embeddings(model,z,device)
-    bix=c.balanced_sample(meta,np.sort(np.concatenate([fit,val])),12000,c.SEED)
+    # Match old.run exactly: validation readers never fit the pre-onset scaler.
+    bix=c.balanced_sample(meta,fit,12000,c.SEED)
     pt=c.SharedTransform().fit(pre[bix],ds[bix]);pre_scaled=pt.transform(pre,ds)
     return z,pca,model,embeddings,pre_scaled
 
@@ -139,7 +140,8 @@ def prepare(thesis,source,manifest,store,device):
                             prior=history[(history['mode']==mode)&(history['input']==inp)&(history.target==target)&
                                 (history.representation==rep)&(history.matrix==left+'_'+right)&(history.regrouping==repeat)]
                             if len(prior)!=1 or abs(stats['rsa_rho']-float(prior.iloc[0].rsa_rho))>1e-4:
-                                raise ValueError(f'Historical RSA reproduction failed: {mode}/{inp}/{target}/{repeat}/{rep}/{left}_{right}')
+                                raise ValueError(f'Historical RSA reproduction failed: {mode}/{inp}/{target}/{repeat}/{rep}/{left}_{right}; '
+                                    f"restored={stats['rsa_rho']:.9f}, saved={float(prior.iloc[0].rsa_rho) if len(prior)==1 else 'missing'}")
                             stats['rsa_rho']=float(prior.iloc[0].rsa_rho)
                             panels.append(dict(representation=rep,matrix=left+'_'+right,regrouping=repeat,
                                 observed=stats['rsa_rho'],stats=stats,edge=rank_edges(v,gm,left,right,metric)))
@@ -206,7 +208,7 @@ def main():
             raise ValueError('Original scientific code changed: '+filename)
     if manifest['status']!='completed':raise ValueError('Original completed run required')
     verify(source,manifest,'heldout_summary.csv')
-    store=ImmutableStore(source.parent/'cross_dataset_rsa_task1_regrouped',CAP)
+    store=ImmutableStore(source.parent/'cross_dataset_rsa_task1_regrouped_v2',CAP)
     protocol=dict(version=1,source_complete_sha256=file_digest(source/'complete.json'),permutations=PERMUTATIONS,
         retest_code_sha256=file_digest(Path(__file__)),source_core_sha256=file_digest(ROOT/'scripts/cross_dataset_rsa_core.py'),
         statistic='Equal-weight mean of 3 reader folds x 3 regroupings; reader-consistent class maps in every null draw',
