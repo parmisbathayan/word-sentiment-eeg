@@ -45,16 +45,16 @@ def cohort(meta,features):
     return meta.loc[keep].reset_index(drop=True),{k:v[keep] for k,v in features.items()},counts.reset_index()
 
 
-def cached_channel_means(archive,meta,montage,store):
+def cached_channel_means(archive,meta,montage,store,dataset='teco',task='task1'):
     post=np.empty((len(meta),len(montage)),dtype=np.float32);pre=np.empty_like(post)
     times=np.arange(-25,101)*8;postmask=(times>=224)&(times<=304);premask=(times>=-88)&(times<=-8)
     if postmask.sum()!=11 or premask.sum()!=11:raise AssertionError('Unexpected window grid')
     subjects=sorted(meta.subject.unique());channels=montage.channel.astype(str).tolist()
     for ri,subject in enumerate(subjects,1):
-        rows=meta[meta.subject==subject];reader=archive/'teco/readers/task1'/subject
+        rows=meta[meta.subject==subject];reader=archive/dataset/'readers'/task/subject
         checkpoint=read(reader/'checkpoint.json')
         identity=dict(reader_checkpoint=a.file_digest(reader/'checkpoint.json'),event_ids=rows.event_id.tolist(),
-                      post=SPEC['post_window_ms'],pre=SPEC['pre_window_ms'],montage=a.file_digest(archive/'teco_channel_regions.csv'))
+                      post=SPEC['post_window_ms'],pre=SPEC['pre_window_ms'],montage=a.file_digest(archive/f'{dataset}_channel_regions.csv'))
         prefix=f'channel_features/{subject}';marker=store.root/prefix/'complete.json';path=store.root/prefix/'means.npz'
         if marker.is_file():
             saved=read(marker)

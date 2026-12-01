@@ -70,11 +70,11 @@ def feature_set(eeg,times,montage):
     return {k:np.asarray(v,dtype=np.float32) for k,v in out.items()}
 
 
-def load_features(thesis,meta,montage,store):
+def load_features(thesis,meta,montage,store,dataset='teco',task='task1'):
     archive=thesis/'Results/word_sentiment_eeg/trial_archive_125hz';frames=[]
     subjects=sorted(meta.subject.unique());times=np.arange(-25,101)*8
     for ri,subject in enumerate(subjects,1):
-        rows=meta[meta.subject==subject];folder=archive/'teco/readers/task1'/subject
+        rows=meta[meta.subject==subject];folder=archive/dataset/'readers'/task/subject
         prefix=f'features/{subject}';marker=store.root/prefix/'complete.json';cache=store.root/prefix/'vectors.npz'
         identity=dict(checkpoint=a.file_digest(folder/'checkpoint.json'),events=rows.event_id.tolist(),montage=montage.to_dict('list'),spec=SPEC)
         if marker.is_file():

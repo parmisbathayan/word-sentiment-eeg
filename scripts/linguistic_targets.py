@@ -57,10 +57,11 @@ def cached_record(archive,source,r):
     return meta,post,pre,raw,dict(reader=subject,task=task,cache_sha256=a.file_digest(cache/'manifest.json'),source_metadata_sha256=checkpoint['events_sha256'])
 
 
-def load_pool(thesis,dataset):
+def load_pool(thesis,dataset,task=None):
     archive=thesis/'Results/word_sentiment_eeg/trial_archive_125hz';source=thesis/'Results/word_sentiment_eeg/classification_similarity'
     if t.read(source/'manifest.json')['status']!='completed':raise ValueError('Existing feature cache preparation incomplete')
-    records,_=a.load_completed(archive);records=sorted([r for r in records if r['dataset']==dataset],key=lambda r:(r['task'],r['subject']))
+    records,_=a.load_completed(archive);records=sorted([r for r in records if r['dataset']==dataset and (task is None or r['task']==task)],key=lambda r:(r['task'],r['subject']))
+    if not records:raise ValueError(f'No completed archive records for {dataset}/{task}')
     tables=[];posts=[];pres=[];raws=[];proof=[]
     for i,r in enumerate(records,1):
         print(f'LOAD CACHE {dataset} {i}/{len(records)} {r["task"]}/{r["subject"]}; metadata/vectors only',flush=True)

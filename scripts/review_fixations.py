@@ -123,15 +123,26 @@ def pair_folds(meta, mode):
     group=meta.subject if mode=='reader' else meta.sentence_key if mode=='sentence' else meta.word_identity
     if group.nunique()<3:raise ValueError('Fewer than three independent groups')
     result=[]
+    onset=meta[['first_onset','later_onset']].to_numpy(dtype=float)
+    hz=meta.native_hz.to_numpy(dtype=float) if 'native_hz' in meta else np.full(len(meta),1200.)
+    onset=onset*1000/hz[:,None]
+    identities=list(zip(meta.subject,meta.sentence_key))
     for train,test in GroupKFold(3).split(np.zeros(len(meta)),groups=group):
         if set(group.iloc[train])&set(group.iloc[test]):raise AssertionError('Pair holdout leaked')
         # Purge an entire TRAIN PAIR if either fixation overlaps either held-out fixation epoch.
+        from collections import defaultdict
+        forbidden=defaultdict(list)
+        for j in test:forbidden[identities[j]].extend(onset[j])
+        forbidden={key:np.sort(values) for key,values in forbidden.items()}
         keep=[]
         for i in train:
-            same=meta.iloc[test];same=same[same.subject.eq(meta.subject.iloc[i])&same.sentence_key.eq(meta.sentence_key.iloc[i])]
-            forbidden=same[['first_onset','later_onset']].to_numpy().ravel()
-            current=meta[['first_onset','later_onset']].iloc[i].to_numpy()
-            if not len(forbidden) or np.min(np.abs(current[:,None]-forbidden[None,:]))/1.2>1000:keep.append(i)
+            nearby=forbidden.get(identities[i])
+            if nearby is None:
+                keep.append(i)
+                continue
+            if not any(np.searchsorted(nearby,value+1000,side='right') >
+                       np.searchsorted(nearby,value-1000,side='left') for value in onset[i]):
+                keep.append(i)
         result.append((np.asarray(keep,int),np.asarray(test,int)))
     return result
 
