@@ -4,7 +4,7 @@ import sys,tempfile,unittest
 import numpy as np
 import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
-from v9_significance_core import BlockLabels,ReaderLabels,Checkpoints,adjust,mc_result,swap_pairs
+from v9_significance_core import BlockLabels,ReaderLabels,TaskLabels,Checkpoints,adjust,mc_result,swap_pairs
 
 
 class CoreTests(unittest.TestCase):
@@ -36,6 +36,12 @@ class CoreTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'exchangeable'):BlockLabels(m,np.zeros(len(y)), 'relative_word_position')
         y[0]=1-y[0]
         with self.assertRaisesRegex(ValueError,'invariant'):BlockLabels(m,y,'sentiment_binary')
+    def test_whole_task_recordings(self):
+        m=pd.DataFrame([dict(dataset='zuco',subject=f'R{r}',task=str(t)) for r in range(12) for t in range(3) for j in range(t+3)])
+        y=m.task.to_numpy(int);z=TaskLabels(m,y).draw(4)
+        self.assertFalse(np.array_equal(y,z))
+        for _,g in m.assign(label=z).groupby(['subject','task']):self.assertEqual(g.label.nunique(),1)
+        for _,g in m.assign(label=z).groupby('subject'):self.assertEqual(set(g.label),{0,1,2})
     def test_paired_swaps(self):
         m,_=self.fixture();a=np.repeat(np.array([[[1.,2.],[3.,4.]]]),len(m),axis=0)
         b=a*2;x,z=swap_pairs(m,a,b,11)

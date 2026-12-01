@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import json,os,sys,tempfile
+import ast
 import numpy as np
 import pandas as pd
 ROOT=Path(__file__).resolve().parents[1];sys.path.insert(0,str(ROOT/'scripts'))
@@ -160,6 +161,41 @@ def checkpoint_driver():
         assert report.q_bh.iloc[0]==.02 and not report.report_final.any()
 
 
+def inventory_and_notebook():
+    # Inventory all families before any fit; do not count obsolete/dummy controls.
+    with tempfile.TemporaryDirectory() as tmp:
+        root=Path(tmp)
+        def saved(folder,name,frame):
+            p=root/folder;p.mkdir(exist_ok=True);frame.to_csv(p/name,index=False)
+            state=json.loads((p/'complete.json').read_text()) if (p/'complete.json').exists() else dict(status='completed',checksums={})
+            state['checksums'][name]=v.sha256((p/name).read_bytes()).hexdigest();(p/'complete.json').write_text(json.dumps(state))
+        standard=pd.DataFrame([dict(target=target,mode='sentence',size=1,variant='fixed_eeg',balanced_accuracy=.6,test_examples=30,completed_folds=3)
+            for target in list(t.PLAN)+['pos','content_function','word_identity5','word_identity10','semantic_nouns','zuco_reading_task']])
+        for name in ['teco_other_targets','teco_sentiment_unseen_readers','linguistic_targets']:saved(name,'summary.csv',standard)
+        saved('teco_average40','scores.csv',pd.DataFrame([dict(split='reader',maximum_trials=40,feature='post',model='logistic',balanced_accuracy=.6,test_examples=30)]))
+        saved('teco_spatial40','scores.csv',pd.DataFrame([dict(size=40,variant=variant,balanced_accuracy=.6,test_examples=30) for variant in ['whole_head','word_eye_control','dummy']]))
+        saved('teco_classification_sweep','summary.csv',pd.DataFrame([dict(mode='reader',size=1,variant='selected_eeg',balanced_accuracy=.6,test_examples=30)]))
+        saved('experiment_review_followup','confirmed_fixation_results.csv',pd.DataFrame([dict(mode='reader',size=1,model='fixed_eeg',balanced_accuracy=.6,test_examples=30)]))
+        saved('experiment_review_followup','corrected_occurrence_controls.csv',pd.DataFrame([dict(target=target,mode='word',size=1,model=model,balanced_accuracy=.6,test_examples=30) for target in ['pos','repetition'] for model in ['metadata_four','dummy']]))
+        saved('experiment_review_followup','eeg_numeric_predictions.csv',pd.DataFrame([dict(target='word_length',mode='reader',model=model,mean_absolute_error=mae,test_events=30) for model,mae in [('dummy',2.),('ridge1',1.5)]]))
+        rows=v.inventory(root,modules)
+        assert len({r['test_id'] for r in rows})==len(rows)
+        assert len([r for r in rows if r['batch'].startswith('control__')])==1
+        assert not any(r['variant'] in ['dummy','word_eye_control'] or r['target']=='repetition' for r in rows)
+        assert [r for r in rows if r['batch']=='numeric__word_length'][0]['reference_statistic']==.5
+        corrupted=root/'teco_average40/scores.csv';corrupted.write_bytes(b'corrupt')
+        try:v.inventory(root,modules)
+        except ValueError as error:assert 'checksum' in str(error)
+        else:raise AssertionError('Corrupt historical summary accepted')
+    path=ROOT/'notebooks/v9_significance.ipynb'
+    if path.exists():
+        book=json.loads(path.read_text());assert len({c['id'] for c in book['cells']})==len(book['cells'])
+        for cell in book['cells']:
+            if cell['cell_type']=='code':ast.parse(''.join(cell['source']))
+        source='\n'.join(''.join(c['source']) for c in book['cells'])
+        assert 'MPLBACKEND' in source and '--permutations' in source and 'storageQuota' in source
+
+
 if __name__=='__main__':
-    with threadpool_limits(limits=1),redirect_stdout(StringIO()):adapters();checkpoint_driver()
+    with threadpool_limits(limits=1),redirect_stdout(StringIO()):adapters();checkpoint_driver();inventory_and_notebook()
     print('All seven historical adapters, nested null selection, exact score/count reproduction, immutable resume, early stopping and complete-family reporting passed.')

@@ -13,7 +13,7 @@ from pathlib import Path
 import json, os, sys, time, warnings
 import numpy as np
 import pandas as pd
-from v9_significance_core import (VERSION,BlockLabels,ReaderLabels,Checkpoints,adjust,digest,finite,mc_result,swap_pairs)
+from v9_significance_core import (VERSION,BlockLabels,ReaderLabels,TaskLabels,Checkpoints,adjust,digest,finite,mc_result,swap_pairs)
 
 BASE_REVISION='19d3059a05ddf8a808ba17c9cd1a49ec0b6a0d41'
 
@@ -40,6 +40,7 @@ def key(mode,size,variant):return f'{mode}__{normsize(size)}__{variant}'
 
 def verified_csv(root,name):
     path=root/name;marker=read(root/'complete.json')
+    if marker.get('status')!='completed':raise ValueError('Historical run is not completed: '+str(root))
     expected=marker.get('checksums',{}).get(name)
     if not expected or sha256(path.read_bytes()).hexdigest()!=expected:
         raise ValueError('Historical output is not checksum-verified: '+str(path))
@@ -460,12 +461,14 @@ def report(store,records,planned,final=False):
 
 
 def run(args):
-    modules=historical(args.historical_root);store=Checkpoints(args.output,args.budget_bytes)
+    from importlib.metadata import version
+    modules=historical(args.historical_root);store=Checkpoints(args.output,args.budget_bytes-100_000)
     if args.free_drive_bytes<max(0,args.budget_bytes-store.used):raise OSError('Insufficient verified free Drive space for the 50 MB capped results')
     identity=dict(version=VERSION,base_revision=BASE_REVISION,permutations=args.permutations,
         alpha=.05,seed=args.seed,minimum_blocks=args.minimum_blocks,
+        scientific_versions={name:version(name) for name in ['numpy','pandas','scipy','scikit-learn']},
         code_sha256={p.name:sha256(p.read_bytes()).hexdigest() for p in [Path(__file__),Path(__file__).with_name('v9_significance_core.py')]},
-        null='whole sentence label vectors within equal eligible-length strata; reader/sentence label blocks for reader ID; source-sentence pair swaps for first/second',
+        null='whole sentence label vectors within equal eligible-length strata; reader/sentence label blocks for reader ID; whole task recordings within reader for task; source-sentence pair swaps for first/second',
         families=['eeg_classification','pre_onset_diagnostic','independent_or_paired_non_eeg','eeg_regression'],
         primary='BA; numeric dummy-MAE minus model-MAE; F1/other metrics descriptive',
         conservative_failures='null fit unavailable => +infinity; never discarded',
@@ -515,7 +518,11 @@ def run(args):
             local.append(r)
         if any(r['status']=='testing' for r in local):
             try:
-                randomizer=None if batch.kind=='paired' else ReaderLabels(batch.meta,batch.y,args.minimum_blocks) if batch.target=='reader_identity' else BlockLabels(batch.meta,batch.y,batch.target,args.minimum_blocks)
+                randomizer=(None if batch.kind=='paired' else ReaderLabels(batch.meta,batch.y,args.minimum_blocks) if batch.target=='reader_identity'
+                    else TaskLabels(batch.meta,batch.y,args.minimum_blocks) if batch.target=='zuco_reading_task'
+                    else BlockLabels(batch.meta,batch.y,batch.target,args.minimum_blocks))
+                if randomizer is None and batch.meta[['dataset','task','sentence_key']].drop_duplicates().shape[0]<args.minimum_blocks:
+                    raise ValueError('Too few source-sentence blocks for paired swaps')
                 description=dict(scheme='source_sentence_first_second_pair_swaps',blocks=batch.meta.sentence_key.nunique()) if randomizer is None else randomizer.description
                 store.json(f'null_schemes/{batch.name}.json',description)
             except ValueError as error:
@@ -555,7 +562,7 @@ def main():
     p.add_argument('--permutations',type=int,default=999);p.add_argument('--seed',type=int,default=20261201)
     p.add_argument('--minimum-blocks',type=int,default=10);p.add_argument('--budget-bytes',type=int,default=50_000_000)
     p.add_argument('--max-hours',type=float,default=10.);args=p.parse_args()
-    if args.permutations<99 or args.budget_bytes>50_000_000:raise ValueError('Require >=99 permutations and <=50 MB output cap')
+    if args.permutations<99 or args.budget_bytes>50_000_000 or args.minimum_blocks<10:raise ValueError('Require >=99 permutations, >=10 exchangeable blocks, and <=50 MB output cap')
     if not args.thesis_root.is_dir():raise FileNotFoundError(args.thesis_root)
     from threadpoolctl import threadpool_limits
     with threadpool_limits(limits=2):run(args)

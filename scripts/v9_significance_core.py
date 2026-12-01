@@ -155,6 +155,26 @@ class ReaderLabels:
         assumption='reader/sentence blocks exchangeable under no stable recording-identity association; tests session decoding, not independent-day identity')
 
 
+class TaskLabels:
+    """Exchange entire reading-task recording labels within each reader."""
+    def __init__(self,meta,y,minimum_blocks=10):
+        self.y=np.asarray(y);self.blocks=[]
+        for _,g in meta.groupby(['dataset','subject'],sort=True):
+            blocks=[part.index.to_numpy() for _,part in g.groupby('task',sort=True)]
+            if any(len(np.unique(self.y[ix]))!=1 for ix in blocks):raise ValueError('Task label changes within a recording')
+            if len(blocks)>1:self.blocks.append(blocks)
+        if len(self.blocks)<minimum_blocks:raise ValueError('Too few exchangeable multi-task readers')
+    def draw(self,seed):
+        rng=np.random.default_rng(seed);out=self.y.copy()
+        for blocks in self.blocks:
+            labels=rng.permutation([self.y[ix[0]] for ix in blocks])
+            for ix,label in zip(blocks,labels):out[ix]=label
+        return out
+    @property
+    def description(self):return dict(scheme='whole_task_recording_labels_within_reader',movable_blocks=len(self.blocks),
+        assumption='recording conditions exchangeable within reader under the null; task, text and session remain confounded')
+
+
 def swap_pairs(meta,post,pre,seed):
     """Swap first/second together for every pair/reader sharing a source sentence."""
     rng=np.random.default_rng(seed);keys=meta[['dataset','task','sentence_key']].astype(str).agg('/'.join,axis=1)
