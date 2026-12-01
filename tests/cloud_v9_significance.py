@@ -196,6 +196,95 @@ def inventory_and_notebook():
         assert 'MPLBACKEND' in source and '--permutations' in source and 'storageQuota' in source
 
 
+def real_cache_loading():
+    """Exercise the pinned loader itself, not a replacement accepting new kwargs."""
+    m,_,_,rng=fixture()
+    with tempfile.TemporaryDirectory() as tmp:
+        thesis=Path(tmp);root=thesis/'Results/word_sentiment_eeg';archive=root/'trial_archive_125hz';source=root/'classification_similarity'
+        def save(path,value):
+            path.parent.mkdir(parents=True,exist_ok=True);path.write_text(json.dumps(v.finite(value)))
+        protocol=dict(output_sample_rate_hz=125,lowpass_hz=40);save(archive/'protocol.json',protocol)
+        save(source/'manifest.json',dict(status='completed'));records=[]
+        for dataset,task in [('teco','task1'),('zuco','SR'),('zuco','NR'),('zuco','TSR')]:
+            for reader in sorted(m.subject.unique()):
+                table=m[m.subject.eq(reader)].iloc[:16].copy().reset_index(drop=True)
+                table['dataset']=dataset;table['task']=task;table['word']=table.word_identity
+                table['event_id']=[f'{dataset}-{task}-{reader}-{j}' for j in range(len(table))]
+                table['signal_sha256']=['signal-'+eid for eid in table.event_id]
+                rec=dict(dataset=dataset,task=task,subject=reader,epochs=len(table));records.append(rec)
+                native=archive/dataset/'readers'/task/reader;native.mkdir(parents=True)
+                table.to_csv(native/'events.csv.gz',index=False)
+                save(native/'checkpoint.json',dict(status='completed',epochs=len(table),events_sha256=t.a.file_digest(native/'events.csv.gz'),identity=dict(protocol_sha256=t.a.digest(protocol))))
+                cache=source/'features'/dataset/task/reader;cache.mkdir(parents=True)
+                table.to_csv(cache/'events.csv.gz',index=False)
+                np.savez_compressed(cache/'features.npz',post=rng.normal(size=(len(table),48)).astype('float32'),pre=rng.normal(size=(len(table),12)).astype('float32'),event_id=table.event_id.to_numpy(str))
+                save(cache/'manifest.json',dict(signature=t.a.digest(dict(spec=t.a.FEATURE_SPEC,checkpoint=t.a.file_digest(native/'checkpoint.json'))),checksums={name:t.a.file_digest(cache/name) for name in ['events.csv.gz','features.npz']}))
+        save(archive/'manifest.json',dict(status='completed',completed_reader_recordings=48,expected_reader_recordings=48,readers=records))
+        pools=v.Pools(thesis,modules)
+        # Calls the actual two-argument historical l.load_pool and its original
+        # cached_record/checksum validation on a complete on-disk archive fixture.
+        table,x,raw=pools.pool('teco');assert len(table)==192 and set(table.task)=={'task1'}
+        expected,ex,eraw,_=l.load_pool(thesis,'teco')
+        pd.testing.assert_frame_equal(table,expected);pd.testing.assert_frame_equal(raw,eraw)
+        for name in x:np.testing.assert_array_equal(x[name],ex[name])
+        original_inventory=t.a.load_completed
+        future=[*records,dict(dataset='teco',task='task2',subject='future_reader',epochs=16)]
+        with patch.object(t.a,'load_completed',return_value=(future,protocol)):
+            scoped,_,_=v.Pools(thesis,modules).pool('teco')
+        assert set(scoped.task)=={'task1'} and scoped.event_id.tolist()==table.event_id.tolist()
+        assert t.a.load_completed is original_inventory
+        z,_,_=pools.pool('zuco');assert set(z.task)=={'SR','NR','TSR'} and len(z)==576
+        family=root/'teco_other_targets';reader,y,vectors,classes,definition=t.prepare_target(thesis,table,x,'reader_identity')
+        path=family/'targets/reader_identity';save(path/'definition.json',definition)
+        roster=reader[['event_id','subject','sentence_key','word_identity','sentence_position','onset_sample_sentence_0based']].copy();roster['target_code']=y
+        roster.to_csv(path/'events.csv.gz',index=False)
+        summary=pd.DataFrame([dict(target='reader_identity',mode='sentence',size=1,variant='fixed_eeg',balanced_accuracy=.5,test_examples=len(reader),completed_folds=3)])
+        summary.to_csv(family/'summary.csv',index=False)
+        save(family/'complete.json',dict(status='completed',checksums={name:t.a.file_digest(family/name) for name in ['summary.csv','targets/reader_identity/definition.json','targets/reader_identity/events.csv.gz']}))
+        recovered,yy,xx,cc,_=pools.roster('teco_other_targets','reader_identity')
+        assert cc==classes;np.testing.assert_array_equal(yy,y);assert recovered.event_id.tolist()==reader.event_id.tolist()
+        first=next(pools.batches());assert first.target=='reader_identity' and len(first.meta)==192
+        # Also exercise the legacy linguistic roster without an event-file hash.
+        src,_=l.source_tokens(raw);labels=src[['sentence_key','word_index','word','normalized_word']].copy()
+        labels['upos']=[['NOUN','VERB','ADJ','ADP'][int(w[1:])%4] for w in labels.word]
+        labels['lemma']=labels.word;labels['grammatical_class']=np.where(labels.upos.eq('ADP'),'function','content')
+        labels['semantic_class']='unknown';labels['semantic_reason']='fixture';labels['annotation_status']='automatic_stanza_wordnet'
+        linguistic=root/'linguistic_targets';labelpath=linguistic/'labels/fa/words.csv.gz';labelpath.parent.mkdir(parents=True)
+        labels.to_csv(labelpath,index=False);save(labelpath.parent/'complete.json',dict(sha256=t.a.file_digest(labelpath)))
+        joined=l.attach(table,labels);selected,py,_,pc,_,pddef=l.target_data('pos',joined,x,raw,src)
+        path=linguistic/'targets/pos';save(path/'definition.json',pddef)
+        exported=selected[['event_id','dataset','task','subject','sentence_key','word_identity','sentence_position','onset_sample_sentence_0based']].copy();exported['target_code']=py;exported.to_csv(path/'events.csv.gz',index=False)
+        save(linguistic/'complete.json',dict(status='completed',checksums={'targets/pos/definition.json':t.a.file_digest(path/'definition.json')}))
+        recovered,yy,_,cc,_=pools.roster('linguistic_targets','pos');assert cc==pc;np.testing.assert_array_equal(yy,py)
+        # Changed data must fail at the real cached-file checksum gate.
+        (source/'features/teco/task1/R0/features.npz').write_bytes(b'broken')
+        try:v.Pools(thesis,modules).pool('teco')
+        except ValueError as error:assert 'Corrupt' in str(error)
+        else:raise AssertionError('Corrupt feature cache accepted')
+
+
+def loader_repair_protocol():
+    old=dict(version='fixture',seed=4,code_sha256={'v9_significance.py':v.FAILED_LOADER_SCRIPT_SHA256,'v9_significance_core.py':'unchanged'})
+    new=dict(old,code_sha256={'v9_significance.py':'loader-fix','v9_significance_core.py':'unchanged'})
+    with tempfile.TemporaryDirectory() as tmp:
+        store=v.Checkpoints(tmp);store.json('protocol.json',old);store.json('hypothesis_inventory.json',{'keep':'same'})
+        prior=(store.root/'hypothesis_inventory.json').read_bytes();v.record_protocol(store,new)
+        assert v.read(store.root/'protocol.json')==new and (store.root/'hypothesis_inventory.json').read_bytes()==prior
+        assert (store.root/'protocol_revisions/pre_fitting_loader_fix.json').exists()
+        v.record_protocol(store,new)
+    for mutation in ['computed','settings','unknown_code']:
+        with tempfile.TemporaryDirectory() as tmp:
+            store=v.Checkpoints(tmp);prior=dict(old)
+            if mutation=='settings':prior['seed']=5
+            if mutation=='unknown_code':prior=dict(old,code_sha256={'v9_significance.py':'unrecognized','v9_significance_core.py':'unchanged'})
+            store.json('protocol.json',prior)
+            if mutation=='computed':store.json('observed_conditions/a/result.json',{'value':.9})
+            try:v.record_protocol(store,new)
+            except ValueError:pass
+            else:raise AssertionError('Unsafe protocol migration accepted: '+mutation)
+            assert v.read(store.root/'protocol.json')==prior
+
+
 if __name__=='__main__':
-    with threadpool_limits(limits=1),redirect_stdout(StringIO()):adapters();checkpoint_driver();inventory_and_notebook()
-    print('All seven historical adapters, nested null selection, exact score/count reproduction, immutable resume, early stopping and complete-family reporting passed.')
+    with threadpool_limits(limits=1),redirect_stdout(StringIO()):real_cache_loading();loader_repair_protocol();adapters();checkpoint_driver();inventory_and_notebook()
+    print('Pinned real cache/roster loading, safe pre-fitting repair, all seven historical adapters, nested null selection, exact score/count reproduction, immutable resume, early stopping and complete-family reporting passed.')

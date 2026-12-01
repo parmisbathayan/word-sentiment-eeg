@@ -16,6 +16,7 @@ import pandas as pd
 from v9_significance_core import (VERSION,BlockLabels,ReaderLabels,TaskLabels,Checkpoints,adjust,digest,finite,mc_result,swap_pairs)
 
 BASE_REVISION='19d3059a05ddf8a808ba17c9cd1a49ec0b6a0d41'
+FAILED_LOADER_SCRIPT_SHA256='6459ef14686fc8e3f91a696f4081b8ac3e02c73ec932db9480d92109260adcbe'
 
 
 def historical(root):
@@ -133,7 +134,20 @@ class Pools:
         self.root=self.thesis/'Results/word_sentiment_eeg';self.cache={};self.sources={}
     def pool(self,dataset):
         if dataset not in self.cache:
-            meta,x,raw,proof=self.l.load_pool(self.thesis,dataset,task='task1' if dataset=='teco' else None)
+            # The pinned historical function accepts only (thesis,dataset).
+            # Filter its archive inventory BEFORE loading/deduplication, so future
+            # TeCo tasks cannot alter this task-1 historical experiment.
+            from unittest.mock import patch
+            original=self.l.a.load_completed
+            def scoped_inventory(*args,**kwargs):
+                records,audit=original(*args,**kwargs)
+                if dataset=='teco':records=[r for r in records if r['dataset']!='teco' or r['task']=='task1']
+                if not any(r['dataset']==dataset for r in records):raise FileNotFoundError('Required historical cache absent: '+dataset)
+                return records,audit
+            with patch.object(self.l.a,'load_completed',side_effect=scoped_inventory):
+                meta,x,raw,proof=self.l.load_pool(self.thesis,dataset)
+            if dataset=='teco' and (set(meta.task)!={'task1'} or set(raw.task)!={'task1'}):
+                raise ValueError('Historical significance analysis must use TeCo task 1 only')
             self.cache[dataset]=(meta,x,raw);self.sources[dataset]=proof
         return self.cache[dataset]
     def roster(self,family,target):
@@ -460,6 +474,26 @@ def report(store,records,planned,final=False):
     return frame
 
 
+def record_protocol(store,identity):
+    """Repair only the known pre-fitting loader failure, retaining bookkeeping."""
+    path=store.root/'protocol.json'
+    if not path.exists() or read(path)==identity:
+        store.json('protocol.json',identity);return
+    old=read(path)
+    unchanged={k:v for k,v in old.items() if k!='code_sha256'}=={k:v for k,v in identity.items() if k!='code_sha256'}
+    expected=(old.get('code_sha256',{}).get('v9_significance.py')==FAILED_LOADER_SCRIPT_SHA256 and
+              old.get('code_sha256',{}).get('v9_significance_core.py')==identity['code_sha256']['v9_significance_core.py'])
+    # This failure occurred while loading the first roster, before yielding any
+    # batch. Never loosen provenance or silently mix computed results with code.
+    scientific_files=any(any((store.root/name).rglob('*')) for name in ['batches','observed','observed_conditions','null','null_schemes'])
+    if not unchanged or not expected or scientific_files or (store.root/'complete.json').exists():
+        raise ValueError('Changed significance protocol; refusing to mix checkpoints. The loader repair can migrate only a run that failed before fitting.')
+    store.json('protocol_revisions/pre_fitting_loader_fix.json',dict(previous=old,replacement=identity,
+        reason='Pinned loader accepts two arguments; scope its archive inventory to TeCo task1 before calling. No scientific fits or permutations existed. Hypotheses, features, labels, models and statistics unchanged.'))
+    store.json('protocol.json',identity,replace=True)
+    print('REPAIRED PRE-FITTING LOADER CHECKPOINT: retained hypothesis inventory; no EEG/features or computed results deleted.',flush=True)
+
+
 def run(args):
     from importlib.metadata import version
     modules=historical(args.historical_root);store=Checkpoints(args.output,args.budget_bytes-100_000)
@@ -473,10 +507,10 @@ def run(args):
         primary='BA; numeric dummy-MAE minus model-MAE; F1/other metrics descriptive',
         conservative_failures='null fit unavailable => +infinity; never discarded',
         interpretation='exploratory under declared block-exchangeability assumptions, not independent confirmation, sentiment specificity or causal evidence')
-    store.json('protocol.json',identity)
     import fcntl,tempfile
     lock=(Path(tempfile.gettempdir())/('v9-significance-'+digest(str(args.output))[:16]+'.lock')).open('a+')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    record_protocol(store,identity)
     if (store.root/'complete.json').is_file():
         marker=read(store.root/'complete.json')
         if marker.get('status')!='completed' or not marker.get('checksums'):raise ValueError('Invalid final significance marker')
