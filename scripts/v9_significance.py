@@ -477,6 +477,11 @@ def run(args):
     import fcntl,tempfile
     lock=(Path(tempfile.gettempdir())/('v9-significance-'+digest(str(args.output))[:16]+'.lock')).open('a+')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    if (store.root/'complete.json').is_file():
+        marker=read(store.root/'complete.json')
+        if marker.get('status')!='completed' or not marker.get('checksums'):raise ValueError('Invalid final significance marker')
+        for relative,expected in marker['checksums'].items():checked(store.root/relative,expected)
+        print('KEEP VERIFIED COMPLETE SIGNIFICANCE RESULTS: no feature reloads or refits.',flush=True);return
     pools=Pools(args.thesis_root,modules);records=inventory(pools.root,modules);started=time.monotonic()
     store.json('hypothesis_inventory.json',[{k:v for k,v in r.items() if k!='null'} for r in records])
     by_id={r['test_id']:r for r in records}
@@ -551,7 +556,9 @@ def run(args):
         report(store,records,args.permutations)
     if any(r['status']=='pending' for r in records):raise ValueError('Some planned batches were not visited; no final significance labels issued')
     frame=report(store,records,args.permutations,final=True)
+    store.json('run_status.json',dict(status='completed',tests=len(frame)),replace=True)
     store.json('complete.json',dict(status='completed',tests=len(frame),rows_by_status=frame.status.value_counts().to_dict(),
+        checksums={name:sha256((store.root/name).read_bytes()).hexdigest() for name in ['significance_results.csv','hypothesis_inventory.json','protocol.json']},
         note='Only complete, baseline-reproduced tests can be marked significant. Other rows remain explicitly untested.'),replace=True)
     print('V9 SIGNIFICANCE FINISHED:',args.output,flush=True)
 
