@@ -88,8 +88,8 @@ def scope_merge():
     with tempfile.TemporaryDirectory() as tmp:
         store=v.Checkpoints(tmp);scores=np.array([[.1,np.inf],[np.nan,np.nan]]);flags=np.isinf(scores);done=~np.isnan(scores)
         p.save_state(store,'job',{'x':1},scores,flags,done,np.zeros_like(done))
-        marker=v.read(store.root/'states/job.json');v.checked(store.root/'states/job.npz',marker['sha256'])
-        with np.load(store.root/'states/job.npz') as z:np.testing.assert_equal(z['scores'],scores)
+        observed,restored,ff,dd,ii=p.load_state(store.root/'states/job.npz',scores.shape)
+        assert observed=={'x':1};np.testing.assert_equal(restored,scores);np.testing.assert_equal(dd,done)
 
 
 def benchmark():

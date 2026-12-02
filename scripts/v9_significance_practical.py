@@ -91,8 +91,7 @@ def evaluate(batch,y,mode,size,variants,modules,seed=None):
         'control':v.control_condition,'numeric':v.numeric_condition}[batch.kind]
     result={};failed={}
     # Do not spend an outer refit twice when selected is also being evaluated.
-    groups=[variants] if any(n in variants for n in ['selected_eeg','selected_region']) else [variants]
-    for names in groups:
+    for names in [variants]:
         fn=(fast_standard if batch.kind in ['standard','linguistic'] else fast_sweep if batch.kind=='sweep' else original)
         if any(n in names for n in ['selected_eeg','selected_region']):fn=original
         try:
@@ -181,9 +180,21 @@ def save_table(store,rows):
 
 
 def save_state(store,job,observed,scores,failures,done,imported):
-    buf=BytesIO();np.savez_compressed(buf,scores=scores,failures=failures,done=done,imported=imported)
-    blob=buf.getvalue();store.write('states/'+job+'.npz',blob,replace=True)
-    store.json('states/'+job+'.json',dict(observed=observed,sha256=sha256(blob).hexdigest()),replace=True)
+    text=json.dumps(finite(observed),sort_keys=True,allow_nan=False)
+    checksum=sha256(text.encode()+scores.tobytes()+failures.tobytes()+done.tobytes()+imported.tobytes()).hexdigest()
+    buf=BytesIO();np.savez_compressed(buf,observed=np.array(text),checksum=np.array(checksum),
+        scores=scores,failures=failures,done=done,imported=imported)
+    store.write('states/'+job+'.npz',buf.getvalue(),replace=True)
+
+
+def load_state(path,shape):
+    with np.load(path,allow_pickle=False) as z:
+        text=str(z['observed']);scores=z['scores'];flags=z['failures'];done=z['done'];imported=z['imported']
+        checksum=sha256(text.encode()+scores.tobytes()+flags.tobytes()+done.tobytes()+imported.tobytes()).hexdigest()
+        if checksum!=str(z['checksum']):raise ValueError('State checksum differs')
+    if any(a.shape!=shape for a in [scores,flags,done,imported]):raise ValueError('State shape differs')
+    if done.dtype!=bool or flags.dtype!=bool or imported.dtype!=bool or np.isnan(scores[done]).any():raise ValueError('Invalid state slots')
+    return json.loads(text),scores,flags,done,imported
 
 
 def run(args):
@@ -209,6 +220,7 @@ def run(args):
             batch=load_batch(pools,name);source=source_identity(batch)
             store.json(f'sources/{name}.json',dict(sha256=digest(source),provenance=batch.provenance))
             old=old_cache(args.old_output,batch,source)
+            print('Historical null cache: '+('verified compatible; completed draws can be reused' if old else 'no compatible saved draws; old files remain untouched'),flush=True)
             try:
                 randomizer=(None if batch.kind=='paired' else v.ReaderLabels(batch.meta,batch.y,MIN_BLOCKS) if batch.target=='reader_identity'
                     else v.TaskLabels(batch.meta,batch.y,MIN_BLOCKS) if batch.target=='zuco_reading_task' else v.BlockLabels(batch.meta,batch.y,batch.target,MIN_BLOCKS))
@@ -216,13 +228,9 @@ def run(args):
                 description=dict(scheme='source_sentence_first_second_pair_swaps') if randomizer is None else randomizer.description
                 randomizer_error='';store.json(f'null_schemes/{name}.json',description)
             except ValueError as error:randomizer_error=str(error)
-        shape=(B,len(local));path=store.root/f'states/{job}.json'
+        shape=(B,len(local));path=store.root/f'states/{job}.npz'
         if path.is_file():
-            state=v.read(path);v.checked(store.root/f'states/{job}.npz',state['sha256'])
-            observed=state['observed']
-            with np.load(store.root/f'states/{job}.npz',allow_pickle=False) as z:
-                scores=z['scores'];flags=z['failures'];done=z['done'];imported=z['imported']
-            if scores.shape!=shape or flags.shape!=shape or done.shape!=shape or imported.shape!=shape:raise ValueError('State shape differs')
+            observed,scores,flags,done,imported=load_state(path,shape)
         else:
             values,failed=evaluate(batch,batch.y,mode,size,variants,modules)
             observed={n:dict(value=finite(values[n]),number_evaluated_samples=getattr(values[n],'number_evaluated_samples',None),failure=failed.get(n,'')) for n in variants}
@@ -304,6 +312,8 @@ def merge(output):
     for r in plan:
         if r['worker']:
             item=by_id[r['test_id']]
+            for field in ['batch','target','mode','size','variant','scope','test_family']:
+                if str(item[field])!=str(r[field]):raise ValueError('Result differs from frozen plan: '+field)
             if item['status'] in ['pending','testing','incomplete']:raise ValueError('Unfinished test in completed part')
             rows.append(item)
         else:rows.append(dict(r,status='not_tested_'+r['scope'],reason=r['scope_reason'],p_mc=None,p_for_correction=1.))
