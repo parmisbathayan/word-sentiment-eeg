@@ -28,3 +28,9 @@ jobs:
           MPLBACKEND: Agg
           OPENBLAS_NUM_THREADS: '1'
           OMP_NUM_THREADS: '1'
+      - run: python code/tests/cloud_v9_significance_practical.py
+        env:
+          HISTORICAL_ROOT: ${{ github.workspace }}/historical
+          MPLBACKEND: Agg
+          OPENBLAS_NUM_THREADS: '2'
+          OMP_NUM_THREADS: '2'
