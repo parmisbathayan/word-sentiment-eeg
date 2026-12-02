@@ -17,6 +17,7 @@ from v9_significance_core import (VERSION,BlockLabels,ReaderLabels,TaskLabels,Ch
 
 BASE_REVISION='19d3059a05ddf8a808ba17c9cd1a49ec0b6a0d41'
 FAILED_LOADER_SCRIPT_SHA256='6459ef14686fc8e3f91a696f4081b8ac3e02c73ec932db9480d92109260adcbe'
+REFERENCE_PARSER_SCRIPT_SHA256='9416ee770a832eb0dea7b152446f69ca277be239e7255ec652b6b2e35de94733'
 
 
 def historical(root):
@@ -52,6 +53,13 @@ def checked(path, expected):
     if sha256(Path(path).read_bytes()).hexdigest()!=expected:raise ValueError('Cache checksum mismatch: '+str(path))
 
 
+def reference_number(value):
+    if value is None or (isinstance(value,str) and not value.strip()):return None
+    try:number=float(value)
+    except (ValueError,TypeError) as error:raise ValueError('Malformed historical numeric field: '+str(value)) from error
+    return number if np.isfinite(number) else None
+
+
 @dataclass
 class Batch:
     name:str
@@ -71,11 +79,34 @@ def reference_table(frame,variants,mode='mode',size='size',variant='variant',sco
     for r in frame.to_dict('records'):
         if r.get(variant) not in variants:continue
         value=r.get(score)
-        complete=r.get('completed_folds',3)==3 and isinstance(value,(int,float)) and np.isfinite(value)
+        # keep_default_na=False makes a numeric column containing any blank an
+        # object column: its valid scores can arrive as numeric STRINGS.
+        value=reference_number(value)
+        try:folds=float(r.get('completed_folds',3))
+        except (ValueError,TypeError) as error:raise ValueError('Malformed historical completed-fold count') from error
+        complete=folds==3 and value is not None and np.isfinite(value)
         identity=key(r[mode],r[size],r[variant])
         if identity in out:raise ValueError('Duplicate historical summary key: '+identity)
         out[identity]=dict(observed=float(value) if complete else None,
-            test_examples=r.get('test_examples',r.get('test_events')),reference=r)
+            test_examples=reference_number(r.get('test_examples',r.get('test_events'))),reference=r)
+    return out
+
+
+def legacy_reference(reference):
+    """Reproduce old bookkeeping keys, without changing effective baselines.
+
+    Reference parsing does not affect a model fit or null statistic. Keeping the
+    original checkpoint signature lets those expensive fits remain reusable.
+    The corrected values live in the effective hypothesis inventory and CSV.
+    """
+    out={k:dict(r) for k,r in reference.items()}
+    for r in out.values():
+        original=r.get('reference',{})
+        if 'balanced_accuracy' not in original:continue
+        value=original['balanced_accuracy']
+        complete=original.get('completed_folds',3)==3 and isinstance(value,(int,float)) and np.isfinite(value)
+        r['observed']=float(value) if complete else None
+        r['test_examples']=original.get('test_examples',original.get('test_events'))
     return out
 
 
@@ -475,12 +506,19 @@ def report(store,records,planned,final=False):
 
 
 def record_protocol(store,identity):
-    """Repair only the known pre-fitting loader failure, retaining bookkeeping."""
+    """Allow only the two audited compatibility repairs, retaining checkpoints."""
     path=store.root/'protocol.json'
     if not path.exists() or read(path)==identity:
-        store.json('protocol.json',identity);return
+        store.json('protocol.json',identity);return identity
     old=read(path)
     unchanged={k:v for k,v in old.items() if k!='code_sha256'}=={k:v for k,v in identity.items() if k!='code_sha256'}
+    core_unchanged=old.get('code_sha256',{}).get('v9_significance_core.py')==identity['code_sha256']['v9_significance_core.py']
+    if unchanged and core_unchanged and old.get('code_sha256',{}).get('v9_significance.py')==REFERENCE_PARSER_SCRIPT_SHA256:
+        if (store.root/'complete.json').exists():raise ValueError('Reference-parser repair requires review of a previously finalized run')
+        store.json('protocol_revisions/numeric_reference_parser_fix.json',dict(previous=old,replacement=identity,
+            reason='Parse valid numeric-string reference scores in mixed blank/numeric CSV columns. No feature/model/split/averaging/null/statistic change; reuse original computational signatures and completed draws. Corrected references are separately audited.'))
+        print('KEEP prior fits and null draws; numeric-reference parser repair recorded. No feature/model/split changes.',flush=True)
+        return old
     expected=(old.get('code_sha256',{}).get('v9_significance.py')==FAILED_LOADER_SCRIPT_SHA256 and
               old.get('code_sha256',{}).get('v9_significance_core.py')==identity['code_sha256']['v9_significance_core.py'])
     # This failure occurred while loading the first roster, before yielding any
@@ -492,6 +530,34 @@ def record_protocol(store,identity):
         reason='Pinned loader accepts two arguments; scope its archive inventory to TeCo task1 before calling. No scientific fits or permutations existed. Hypotheses, features, labels, models and statistics unchanged.'))
     store.json('protocol.json',identity,replace=True)
     print('REPAIRED PRE-FITTING LOADER CHECKPOINT: retained hypothesis inventory; no EEG/features or computed results deleted.',flush=True)
+    return identity
+
+
+def record_inventory(store,records):
+    effective=[{k:v for k,v in r.items() if k!='null'} for r in records]
+    path=store.root/'hypothesis_inventory.json'
+    if path.exists() and read(path)!=effective:
+        if not (store.root/'protocol_revisions/numeric_reference_parser_fix.json').is_file():raise ValueError('Hypothesis inventory changed')
+        old=read(path)
+        if len(old)!=len(effective):raise ValueError('Hypothesis count changed during reference repair')
+        changes=[]
+        fields={'reference_statistic','reference_number_evaluated_samples'}
+        for a,b in zip(old,effective):
+            if {k:v for k,v in a.items() if k not in fields}!={k:v for k,v in b.items() if k not in fields}:
+                raise ValueError('Hypothesis identity/settings changed during reference repair')
+            if a['reference_statistic']!=b['reference_statistic']:
+                if a['reference_statistic'] is not None or not isinstance(b['reference_statistic'],(int,float)) or not np.isfinite(b['reference_statistic']):
+                    raise ValueError('A previously valid reference score changed')
+                if any((store.root/'null'/b['batch']).glob('*.npz')):
+                    raise ValueError('A restored reference has existing null chunks; review missing test slots before reuse')
+                changes.append(dict(test_id=b['test_id'],old_reference=None,corrected_reference=b['reference_statistic']))
+            if a.get('reference_number_evaluated_samples')!=b.get('reference_number_evaluated_samples'):
+                if reference_number(a.get('reference_number_evaluated_samples'))!=b.get('reference_number_evaluated_samples'):
+                    raise ValueError('Evaluated-sample count changed, beyond numeric-string normalization')
+                changes.append(dict(test_id=b['test_id'],old_count=a.get('reference_number_evaluated_samples'),corrected_count=b.get('reference_number_evaluated_samples')))
+        store.json('reference_repairs/numeric_scores.json',dict(original_inventory_sha256=sha256(path.read_bytes()).hexdigest(),changes=changes))
+    else:store.json('hypothesis_inventory.json',effective)
+    store.json('effective_hypothesis_inventory.json',effective)
 
 
 def run(args):
@@ -510,20 +576,20 @@ def run(args):
     import fcntl,tempfile
     lock=(Path(tempfile.gettempdir())/('v9-significance-'+digest(str(args.output))[:16]+'.lock')).open('a+')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    record_protocol(store,identity)
+    identity=record_protocol(store,identity)
     if (store.root/'complete.json').is_file():
         marker=read(store.root/'complete.json')
         if marker.get('status')!='completed' or not marker.get('checksums'):raise ValueError('Invalid final significance marker')
         for relative,expected in marker['checksums'].items():checked(store.root/relative,expected)
         print('KEEP VERIFIED COMPLETE SIGNIFICANCE RESULTS: no feature reloads or refits.',flush=True);return
     pools=Pools(args.thesis_root,modules);records=inventory(pools.root,modules);started=time.monotonic()
-    store.json('hypothesis_inventory.json',[{k:v for k,v in r.items() if k!='null'} for r in records])
+    record_inventory(store,records)
     by_id={r['test_id']:r for r in records}
     print(f'PLAN: {len(records)} primary statistics; {len(set(r["batch"] for r in records))} batches; {args.permutations} null draws maximum per test. Selected models are reselected. This can take multiple sessions.',flush=True)
     report(store,records,args.permutations)
     for bi,batch in enumerate(pools.batches(),1):
         print(f'BEGIN BATCH {bi}: {batch.name}; {len(batch.meta)} saved rows; no EEG reads',flush=True)
-        keys=sorted(batch.reference);signature=digest(dict(protocol=identity,batch=batch.name,reference=batch.reference,
+        keys=sorted(batch.reference);signature=digest(dict(protocol=identity,batch=batch.name,reference=legacy_reference(batch.reference),
             event_ids=batch.meta.event_id.astype(str).tolist(),labels=batch.y.tolist(),provenance=batch.provenance,
             features={k:dict(shape=v.shape,dtype=str(v.dtype),sha256=sha256(np.ascontiguousarray(v).tobytes()).hexdigest()) for k,v in sorted(batch.features.items())}))
         store.json(f'batches/{batch.name}.json',dict(signature=signature,keys=keys,provenance=batch.provenance))
@@ -592,7 +658,7 @@ def run(args):
     frame=report(store,records,args.permutations,final=True)
     store.json('run_status.json',dict(status='completed',tests=len(frame)),replace=True)
     store.json('complete.json',dict(status='completed',tests=len(frame),rows_by_status=frame.status.value_counts().to_dict(),
-        checksums={name:sha256((store.root/name).read_bytes()).hexdigest() for name in ['significance_results.csv','hypothesis_inventory.json','protocol.json']},
+        checksums={name:sha256((store.root/name).read_bytes()).hexdigest() for name in ['significance_results.csv','hypothesis_inventory.json','effective_hypothesis_inventory.json','protocol.json']},
         note='Only complete, baseline-reproduced tests can be marked significant. Other rows remain explicitly untested.'),replace=True)
     print('V9 SIGNIFICANCE FINISHED:',args.output,flush=True)
 

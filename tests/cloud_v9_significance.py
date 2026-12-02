@@ -171,6 +171,7 @@ def inventory_and_notebook():
             state['checksums'][name]=v.sha256((p/name).read_bytes()).hexdigest();(p/'complete.json').write_text(json.dumps(state))
         standard=pd.DataFrame([dict(target=target,mode='sentence',size=1,variant='fixed_eeg',balanced_accuracy=.6,test_examples=30,completed_folds=3)
             for target in list(t.PLAN)+['pos','content_function','word_identity5','word_identity10','semantic_nouns','zuco_reading_task']])
+        standard=pd.concat([standard,pd.DataFrame([dict(target='reader_identity',mode='sentence',size=40,variant='fixed_eeg',balanced_accuracy=None,test_examples=None,completed_folds=0)])],ignore_index=True)
         for name in ['teco_other_targets','teco_sentiment_unseen_readers','linguistic_targets']:saved(name,'summary.csv',standard)
         saved('teco_average40','scores.csv',pd.DataFrame([dict(split='reader',maximum_trials=40,feature='post',model='logistic',balanced_accuracy=.6,test_examples=30)]))
         saved('teco_spatial40','scores.csv',pd.DataFrame([dict(size=40,variant=variant,balanced_accuracy=.6,test_examples=30) for variant in ['whole_head','word_eye_control','dummy']]))
@@ -179,6 +180,9 @@ def inventory_and_notebook():
         saved('experiment_review_followup','corrected_occurrence_controls.csv',pd.DataFrame([dict(target=target,mode='word',size=1,model=model,balanced_accuracy=.6,test_examples=30) for target in ['pos','repetition'] for model in ['metadata_four','dummy']]))
         saved('experiment_review_followup','eeg_numeric_predictions.csv',pd.DataFrame([dict(target='word_length',mode='reader',model=model,mean_absolute_error=mae,test_events=30) for model,mae in [('dummy',2.),('ridge1',1.5)]]))
         rows=v.inventory(root,modules)
+        reader_refs={r['size']:r for r in rows if r['batch']=='teco_other_targets__reader_identity'}
+        assert reader_refs['1']['reference_statistic']==.6 and reader_refs['1']['reference_number_evaluated_samples']==30.
+        assert reader_refs['40']['reference_statistic'] is None
         assert len({r['test_id'] for r in rows})==len(rows)
         assert len([r for r in rows if r['batch'].startswith('control__')])==1
         assert not any(r['variant'] in ['dummy','word_eye_control'] or r['target']=='repetition' for r in rows)

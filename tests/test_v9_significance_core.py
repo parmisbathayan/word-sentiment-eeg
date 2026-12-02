@@ -1,13 +1,46 @@
 """Small no-training tests; usable with the already bundled numpy/pandas runtime."""
 from pathlib import Path
 import sys,tempfile,unittest
+from io import StringIO
 import numpy as np
 import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
 from v9_significance_core import BlockLabels,ReaderLabels,TaskLabels,Checkpoints,adjust,mc_result,swap_pairs
+import v9_significance as driver
 
 
 class CoreTests(unittest.TestCase):
+    def test_mixed_blank_numeric_reference_columns(self):
+        frame=pd.read_csv(StringIO('mode,size,variant,completed_folds,balanced_accuracy,test_examples\nsentence,1,fixed_eeg,3,0.6,120\nsentence,40,fixed_eeg,2,,\n'),keep_default_na=False)
+        refs=driver.reference_table(frame,['fixed_eeg'])
+        self.assertEqual(refs['sentence__1__fixed_eeg']['observed'],.6)
+        self.assertEqual(refs['sentence__1__fixed_eeg']['test_examples'],120.)
+        self.assertIsNone(refs['sentence__40__fixed_eeg']['observed'])
+        legacy=driver.legacy_reference(refs)
+        self.assertIsNone(legacy['sentence__1__fixed_eeg']['observed'])
+        self.assertEqual(legacy['sentence__1__fixed_eeg']['test_examples'],'120')
+        raw=frame.to_dict('records')[0];self.assertEqual(refs['sentence__1__fixed_eeg']['reference'],raw)
+        zero=frame.copy();zero.loc[0,'balanced_accuracy']='0'
+        self.assertEqual(driver.reference_table(zero,['fixed_eeg'])['sentence__1__fixed_eeg']['observed'],0.)
+        bad=frame.copy();bad.loc[0,'balanced_accuracy']='invalid'
+        with self.assertRaises(ValueError):driver.reference_table(bad,['fixed_eeg'])
+    def test_reference_repair_keeps_existing_statistics(self):
+        old=dict(version='fixture',seed=4,code_sha256={'v9_significance.py':driver.REFERENCE_PARSER_SCRIPT_SHA256,'v9_significance_core.py':'same'})
+        new=dict(old,code_sha256={'v9_significance.py':'parser-fix','v9_significance_core.py':'same'})
+        before=[dict(test_id='a',batch='restored',reference_statistic=None,reference_number_evaluated_samples='120.0',status='pending')]
+        after=[dict(before[0],reference_statistic=.6,reference_number_evaluated_samples=120.)]
+        with tempfile.TemporaryDirectory() as root:
+            store=Checkpoints(root);store.json('protocol.json',old);store.json('hypothesis_inventory.json',before)
+            store.json('observed/restored.json',{'value':.6});store.save_draw('unaffected',0,[.4],[False])
+            paths=['protocol.json','hypothesis_inventory.json','observed/restored.json','null/unaffected/00000.npz']
+            snapshots={p:(store.root/p).read_bytes() for p in paths}
+            self.assertEqual(driver.record_protocol(store,new),old)
+            driver.record_inventory(store,after)
+            for p,data in snapshots.items():self.assertEqual((store.root/p).read_bytes(),data)
+            self.assertEqual(driver.read(store.root/'effective_hypothesis_inventory.json'),after)
+            self.assertEqual(driver.record_protocol(store,new),old);driver.record_inventory(store,after)
+            changed=[dict(after[0],reference_statistic=.7)]
+            with self.assertRaises(ValueError):driver.record_inventory(store,changed)
     def fixture(self):
         meta=pd.DataFrame([dict(dataset='teco',task='task1',subject=f'R{r}',sentence_key=f'S{s}',word_index=j)
                            for s in range(20) for r in range(3) for j in range(2)])

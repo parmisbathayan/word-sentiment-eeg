@@ -90,6 +90,15 @@ sample counts, p-values/bounds, corrections, failed-null counts and reasons for
 untested rows. It is intended for joining to the workbook after results are read
 and checked. Do not star the workbook before this completes.
 
+The numeric-reference compatibility repair handles blank/numeric mixed CSV
+columns, including scores and evaluated-sample counts read as strings. It retains
+the old protocol and hypothesis inventory for provenance, writes an audited
+effective inventory, and preserves original computational signatures. Known
+unavailable references may become eligible only after their original score/count
+is correctly parsed and reproduced. Existing valid null chunks remain reusable;
+newly restored tests must have no earlier null chunks. Previously valid reference
+values, test identities and scientific settings cannot change through this repair.
+
 ## Validation
 
 Core tests cover shared source labels, reader-specific vectors, whole task blocks,
