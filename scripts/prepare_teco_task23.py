@@ -151,9 +151,10 @@ def stage(path, dest, size):
     return hash_object.hexdigest()
 
 
-def reader_cache(out, task, reader, path, size, catalog, montage):
+def reader_cache(out, task, reader, path, size, catalog, montage, save_full_epochs=False):
     folder = out/'features'/'teco'/task/reader
     signature = digest(dict(schema=SCHEMA, catalog=catalog, source_name=path.parent.name, bytes=size,
+                            save_full_epochs=save_full_epochs,
                             extractor_sha256=file_digest(Path(__file__))))
     marker = folder/'manifest.json'
     if marker.is_file():
@@ -178,6 +179,7 @@ def reader_cache(out, task, reader, path, size, catalog, montage):
         raise ValueError(f'{task}/{reader}: expected a nonempty native trial dictionary')
 
     trials, events, post, pre, scalp, ids = [], [], [], [], [], []
+    full_epochs = []
     presentations = set()
     regions = montage.region.to_numpy()
     masks = [(TIMES_MS >= start) & (TIMES_MS < end) for start, end in WINDOWS]
@@ -241,6 +243,8 @@ def reader_cache(out, task, reader, path, size, catalog, montage):
             post.append(x[0])
             pre.append(b[0])
             scalp.append(np.stack([epoch[:, mask].mean(axis=1) for mask in masks]))
+            if save_full_epochs:
+                full_epochs.append(epoch)
             ids.append(event_id)
             start, stop = onset-int(.2*NATIVE_HZ), onset+int(.8*NATIVE_HZ)+1
             native_epoch = filtered[:, start:stop]
@@ -266,10 +270,21 @@ def reader_cache(out, task, reader, path, size, catalog, montage):
                scalp_means=np.asarray(scalp,dtype=np.float32), scalp_windows_ms=np.asarray(WINDOWS),
                channel_names=montage.channel.to_numpy(dtype=str), event_id=np.asarray(ids))
     files = ['word_audit.csv.gz','events.csv.gz','reading_audit.csv','features.npz']
+    if save_full_epochs:
+        # A single compressed archive per reader. Rows use exactly the same
+        # ordered event IDs as the compact features and the accepted event CSV.
+        print(f'SAVING FULL EPOCHS {task}/{reader}: {len(ids)} trials', flush=True)
+        full = np.asarray(full_epochs, dtype=np.float32)
+        if full.shape != (len(ids), len(montage), len(TIMES_MS)):
+            raise ValueError('Full epoch array differs from the accepted event roster')
+        atomic_npz(folder/'epochs.npz', eeg_uV=full, times_ms=TIMES_MS,
+                   channel_names=montage.channel.to_numpy(dtype=str), event_id=np.asarray(ids))
+        files.append('epochs.npz')
     record = dict(task=task, reader=reader, signature=signature, source_sha256=source_sha,
                   reading_trials=len(trials), validated_text_trials=len(presentations), epochs=len(ids),
                   reading_outcomes=dict(Counter(row['status'] for row in trials)),
-                  word_outcomes=dict(Counter(frame.status)),
+                  word_outcomes=dict(Counter(frame.status)), full_epochs_saved=save_full_epochs,
+                  saved_bytes=sum((folder/name).stat().st_size for name in files),
                   checksums={name:file_digest(folder/name) for name in files})
     write_json(marker, record)
     print(f'COMPLETE {task}/{reader}: {len(ids)} valid fixation epochs', flush=True)
@@ -330,6 +345,8 @@ def main():
     parser.add_argument('--source-manifest', type=Path, required=True)
     parser.add_argument('--output-root', type=Path,
                         help='Optional results folder on the mounted account or shared project Drive.')
+    parser.add_argument('--save-full-epochs', action='store_true',
+                        help='Also keep all-channel 125 Hz EEG epochs, compressed per reader.')
     parser.add_argument('--mode', choices=['preflight','prepare','labels','reader'], required=True)
     parser.add_argument('--task', choices=list(TASKS))
     parser.add_argument('--reader')
@@ -343,17 +360,20 @@ def main():
             parser.error('Reader mode requires task and reader')
         catalog, sources = schedule[args.task]
         reader, path, size = next(row for row in sources if row[0]==args.reader)
-        reader_cache(out,args.task,reader,path,size,catalog,load_montage(ROOT/'assets/teco_montage.txt'))
+        reader_cache(out,args.task,reader,path,size,catalog,load_montage(ROOT/'assets/teco_montage.txt'),
+                     save_full_epochs=args.save_full_epochs)
         return
     if args.mode == 'prepare':
         failures = []
         for task, (_, sources) in schedule.items():
             for index, (reader, _, _) in enumerate(sources, 1):
                 print(f'PREPARE {task} reader {index}/{len(sources)}: {reader}', flush=True)
-                worker = subprocess.run([sys.executable, str(Path(__file__)), '--thesis-root', str(args.thesis_root),
-                                         '--source-manifest', str(args.source_manifest), '--mode','reader',
-                                         '--output-root',str(out),
-                                         '--task',task,'--reader',reader])
+                command = [sys.executable, str(Path(__file__)), '--thesis-root', str(args.thesis_root),
+                           '--source-manifest', str(args.source_manifest), '--mode','reader',
+                           '--output-root',str(out), '--task',task,'--reader',reader]
+                if args.save_full_epochs:
+                    command.append('--save-full-epochs')
+                worker = subprocess.run(command)
                 if worker.returncode:
                     failures.append(dict(task=task, reader=reader, exit_code=worker.returncode))
                     print(f'INCOMPLETE {task}/{reader} (exit {worker.returncode}); continuing with other readers.',
