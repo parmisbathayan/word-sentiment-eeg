@@ -61,7 +61,8 @@ def source_plan(thesis, manifest_path):
     for task, count in TASKS.items():
         number = task[-1]
         expected = manifest[task]
-        roots = [data/f'sentences_task{number}', my_drive/f'sentences_task{number}']
+        roots = [data/f'sentences_task{number}', my_drive/f'sentences_task{number}',
+                 manifest_path.parent/'teco_task23_sentence_sources']
         books = next((folder for folder in roots
                       if all((folder/item['file']).is_file() for item in expected['workbooks'])), None)
         if books is None:
@@ -327,6 +328,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--thesis-root', type=Path, required=True)
     parser.add_argument('--source-manifest', type=Path, required=True)
+    parser.add_argument('--output-root', type=Path,
+                        help='Optional results folder on the mounted account or shared project Drive.')
     parser.add_argument('--mode', choices=['preflight','prepare','labels','reader'], required=True)
     parser.add_argument('--task', choices=list(TASKS))
     parser.add_argument('--reader')
@@ -334,7 +337,7 @@ def main():
     schedule = source_plan(args.thesis_root, args.source_manifest)
     if args.mode == 'preflight':
         return
-    out = args.thesis_root/'Results/word_sentiment_eeg'/ROOT_NAME
+    out = args.output_root or args.thesis_root/'Results/word_sentiment_eeg'/ROOT_NAME
     if args.mode == 'reader':
         if args.task is None or args.reader is None:
             parser.error('Reader mode requires task and reader')
@@ -349,6 +352,7 @@ def main():
                 print(f'PREPARE {task} reader {index}/{len(sources)}: {reader}', flush=True)
                 worker = subprocess.run([sys.executable, str(Path(__file__)), '--thesis-root', str(args.thesis_root),
                                          '--source-manifest', str(args.source_manifest), '--mode','reader',
+                                         '--output-root',str(out),
                                          '--task',task,'--reader',reader])
                 if worker.returncode:
                     failures.append(dict(task=task, reader=reader, exit_code=worker.returncode))
