@@ -4,6 +4,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 from io import StringIO
 import json, os, sys, tempfile, time
+from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'scripts'))
@@ -92,6 +93,29 @@ def scope_merge():
         assert observed=={'x':1};np.testing.assert_equal(restored,scores);np.testing.assert_equal(dd,done)
 
 
+def worker_resume():
+    m,y,x,_=original.fixture();rows=[]
+    for size in ['1','10','max40']:
+        rows.append(record('fixture','sentence',size,'fixed_eeg'))
+    batch=original.batch('standard',m,y,x,['fixed_eeg']);batch.name='fixture'
+    calls=[]
+    def evaluate(b,truth,mode,size,names,mods,seed=None):
+        calls.append((size,seed))
+        return {name:v.Statistic(.6 if seed is None else .4,30) for name in names},{}
+    class Pools:
+        def __init__(self,*args):self.root=Path('/unused')
+    with tempfile.TemporaryDirectory() as tmp,patch.object(p,'B',19),patch.object(v,'historical',return_value=modules),patch.object(v,'Pools',Pools),patch.object(v,'inventory',return_value=rows),patch.object(p,'load_batch',return_value=batch),patch.object(p,'evaluate',side_effect=evaluate):
+        root=Path(tmp)
+        for part in [1,2,3]:
+            args=SimpleNamespace(thesis_root=root,historical_root=root,output=root/'output',old_output=root/'old',part=part,free_drive_bytes=100_000_000,max_hours=-1.)
+            p.run(args) # Stop after first null draw, retaining observed fit.
+            before=len(calls);args.max_hours=1.;p.run(args)
+            assert len(calls)-before==18,'Observed fit or completed draw repeated on resume'
+            before=len(calls);p.run(args);assert len(calls)==before,'Completed worker refitted'
+        assert p.merge(root/'output')
+        frame=pd.read_csv(root/'output/merged/significance_results.csv');assert len(frame)==3 and frame.status.eq('complete').all()
+
+
 def benchmark():
     # Public synthetic data, no private features/texts. 12 readers, 21,216 rows, 48 columns.
     rng=np.random.default_rng(918);n=21216;j=np.tile(np.arange(n//12),12);readers=np.repeat(np.arange(12),n//12)
@@ -113,6 +137,6 @@ def benchmark():
 
 if __name__=='__main__':
     with threadpool_limits(limits=2):
-        with redirect_stdout(StringIO()):equivalence();scope_merge()
+        with redirect_stdout(StringIO()):equivalence();scope_merge();worker_resume()
         print('Fast preset observed/null scores and counts match; selected models reselected; deterministic three-way scope; verified global merge; exact resume and Monte Carlo uncertainty passed.',flush=True)
         benchmark()
