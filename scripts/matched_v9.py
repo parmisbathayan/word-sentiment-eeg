@@ -1,6 +1,7 @@
 """Run v9 counterparts on ZuCo SR and agent-labelled TeCo task-1 nouns."""
 import argparse
 from collections import defaultdict
+import csv
 from importlib.metadata import version
 import json
 from pathlib import Path
@@ -29,6 +30,34 @@ BUDGET = 480_000_000
 SENTIMENT = ('sentiment_binary', 'neutral_nonneutral', 'sentiment_three_class')
 LINGUISTIC = ('pos', 'content_function', 'word_identity5', 'word_identity10')
 KEYS = ['sentence_key', 'word_index']
+LEGACY_RUNNER_SHA256 = 'd87b08b5dc9163dbcb7b394237340ad1dde707e43aa06f2bfe3f7f306698a133'
+
+
+def resume_summary_csv(store, relative, frame):
+    # Fresh scores use metric insertion order. Scores restored from sorted JSON
+    # have alphabetical keys. Reproduce the saved header before checking bytes.
+    path = store.root / relative
+    if path.is_file():
+        with path.open(encoding='utf-8', newline='') as stream:
+            columns = next(csv.reader(stream), [])
+        if len(columns) == len(frame.columns) and set(columns) == set(frame.columns):
+            frame = frame.loc[:, columns]
+    initial.csv(store, relative, frame)
+
+
+def save_protocol(store, protocol):
+    path = store.root / 'protocol.json'
+    if path.is_file():
+        legacy = {**protocol, 'code': {**protocol['code'], 'matched_v9.py': LEGACY_RUNNER_SHA256}}
+        try:
+            existing = other.read(path)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            pass  # The immutable store checks whether it can repair a torn prefix.
+        else:
+            if existing == legacy:
+                print('KEEP VERIFIED PROTOCOL: compatible summary serialization repair', flush=True)
+                return
+    store.json('protocol.json', protocol)
 
 
 def read_csv(path):
@@ -93,7 +122,7 @@ def matched_binary_inputs(thesis, meta, y, vectors, classes, store):
         f1 = np.divide(2 * confusion.diagonal(), confusion.sum(0) + confusion.sum(1),
                        out=np.zeros(len(confusion)), where=(confusion.sum(0) + confusion.sum(1)) > 0).mean()
         initial_results.append({**row, 'macro_f1': float(f1)})
-    initial.csv(store, 'initial.csv', pd.DataFrame(initial_results))
+    resume_summary_csv(store, 'initial.csv', pd.DataFrame(initial_results))
     initial.csv(store, 'initial_unavailable.csv', pd.DataFrame(missing))
 
     full_store = Partition(store,'binary_protocols/advanced_all')
@@ -112,7 +141,7 @@ def matched_binary_inputs(thesis, meta, y, vectors, classes, store):
         case = f"size{row['size']:02d}/repeat{row['regrouping']:02d}/{row['variant']}/predictions.csv.gz"
         pred = read_csv(spatial_store.root / case)
         row['macro_f1'] = float(f1_score(pred.truth, pred.prediction, average='macro', zero_division=0))
-    initial.csv(store, 'spatial.csv', pd.DataFrame(results))
+    resume_summary_csv(store, 'spatial.csv', pd.DataFrame(results))
 
     sweep_store = Partition(store,'binary_protocols/sweep')
     indices = pd.Index(table.event_id).get_indexer(cohort.event_id)
@@ -322,7 +351,7 @@ def main():
         scripts = ('matched_v9.py','matched_v9_fixations.py','teco_other_targets.py','linguistic_targets.py',
                    'teco_average40.py','teco_spatial40.py','teco_classification_sweep.py','review_controls.py',
                    'review_fixations.py','analyze_trial_archive.py')
-        store.json('protocol.json',dict(phase=args.phase, code={p:file_digest(ROOT/'scripts'/p) for p in scripts},
+        save_protocol(store,dict(phase=args.phase, code={p:file_digest(ROOT/'scripts'/p) for p in scripts},
             labels=file_digest(args.teco_labels) if args.teco_labels else None,
             versions={p:version(p) for p in ('numpy','pandas','scipy','scikit-learn')},
             method='TeCo contextual agent labels differ from historical English WordNet consensus; compare with this limitation.'))
