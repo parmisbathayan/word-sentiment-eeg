@@ -2,7 +2,7 @@ name: V9 significance checks
 on:
   workflow_dispatch:
   push:
-    paths: ['scripts/v9_significance*.py','tests/*v9_significance*.py','notebooks/v9_significance.ipynb','.github/workflows/v9-significance.yml']
+    paths: ['scripts/v9_significance*.py','scripts/build_v9_significance_parts.py','tests/*v9_significance*.py','notebooks/v9_significance*.ipynb','.github/workflows/v9-significance.yml']
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -22,6 +22,21 @@ jobs:
           cache-dependency-path: code/requirements-paper-classification.txt
       - run: python -m pip install -r code/requirements-paper-classification.txt
       - run: python code/tests/test_v9_significance_core.py
+      - name: Check all notebook cells and immutable pins
+        run: |
+          python - <<'PY'
+          import ast,json,re
+          from pathlib import Path
+          for part in [1,2,3]:
+              path=Path(f'code/notebooks/v9_significance_part{part}.ipynb')
+              if not path.exists():continue
+              n=json.loads(path.read_text());text='\n'.join(''.join(c['source']) for c in n['cells'])
+              assert re.search("CODE_REVISION='[0-9a-f]{40}'",text)
+              assert f'PART={part}\n' in text and 'zyionygvmutch39' not in text
+              assert n['metadata'].get('accelerator') is None
+              for c in n['cells']:
+                  if c['cell_type']=='code':ast.parse(''.join(c['source']));assert not c['outputs']
+          PY
       - run: python code/tests/cloud_v9_significance.py
         env:
           HISTORICAL_ROOT: ${{ github.workspace }}/historical
