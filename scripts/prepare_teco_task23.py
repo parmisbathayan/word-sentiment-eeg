@@ -28,13 +28,15 @@ from word_sentiment_eeg.trial_archive import TIMES_MS, make_epoch, word_identity
 TASKS = {'task2': 160, 'task3': 285}
 SOURCE_SHA = 'c4c37bc551b8deed9f4accf2f49f1648281916d0dc89538d800f5f3e1256fe84'
 READING = {'task2': 'total_nr_', 'task3': 'total_tsr_ra_'}
-WINDOWS = ((224, 280), (224, 304))
+# Existing paper-style reference windows and TeCo task 1 spatial control.
+WINDOWS = ((224, 280), (224, 304), (-88, -8))
 ROOT_NAME = 'teco_task23_preparation'
 LABEL_KEYS = ['task', 'sentence_key', 'tokenization_key', 'word_index']
 LABELS = ['lexical_class', 'contextual_word_class', 'sentence_context_class']
 LABEL_VALUES = {'negative', 'neutral', 'positive', 'mixed', 'uncertain'}
-SCHEMA = dict(version=1, native_hz=NATIVE_HZ, sample_rate_source='TeCo recording documentation',
+SCHEMA = dict(version=2, native_hz=NATIVE_HZ, sample_rate_source='TeCo recording documentation',
               epoch_ms=[-200, 800], filter_hz=40, output_hz=125, scalp_windows_ms=WINDOWS,
+              scalp_window_endpoints='inclusive',
               amplitude_units='Native values assumed µV, as in the Task 1 archive',
               regional_features=original.FEATURE_SPEC, montage_sha256=file_digest(ROOT/'assets/teco_montage.txt'))
 
@@ -180,7 +182,7 @@ def reader_cache(out, task, reader, path, size, catalog, montage):
     trials, events, post, pre, scalp, ids = [], [], [], [], [], []
     presentations = set()
     regions = montage.region.to_numpy()
-    masks = [(TIMES_MS >= start) & (TIMES_MS < end) for start, end in WINDOWS]
+    masks = [(TIMES_MS >= start) & (TIMES_MS <= end) for start, end in WINDOWS]
     for position, native_key in enumerate(list(recording)):
         trial = recording.pop(native_key)
         matched, state = match_trial(trial, catalog)
