@@ -74,9 +74,9 @@ def render(panels, output):
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(2, 3, figsize=(11, 7.5), layout='constrained')
-    limit = max(np.abs(maps).max() for _, _, _, maps in panels) or 1.0
     for axes_row, (results, _, xy, maps) in zip(axes, panels):
         name = results.dataset.iloc[0]
+        limit = np.abs(maps).max() or 1.0
         for ax, values, title in zip(axes_row, maps, ('Positive', 'Negative', 'Positive − negative')):
             im = topography(ax, values, xy, limit, f'{name} · {title}')
         sensors = results.query("kind == 'electrode'")
@@ -86,16 +86,19 @@ def render(panels, output):
         axes_row[-1].scatter(*xy[corrected].T, s=39, facecolors='black', edgecolors='white')
         axes_row[-1].text(0, -1.10, f'{uncorrected.sum()} uncorrected · {corrected.sum()} corrected',
                           ha='center', va='top', fontsize=9)
-    fig.colorbar(im, ax=axes, shrink=.73, label='Voltage (TeCo units assumed µV)')
-    fig.suptitle('Word-fixation scalp maps · 224–304 ms\nOpen circle: uncorrected p < .05 only · Filled: max-|t| p < .05')
-    fig.savefig(output / 'matched_scalp_maps.png', dpi=180)
-    fig.savefig(output / 'matched_scalp_maps.svg')
+        unit = 'Assumed µV' if name == 'TeCo task 1' else 'µV'
+        fig.colorbar(im, ax=axes_row.tolist(), shrink=.72, label=f'{name} voltage ({unit})')
+    fig.suptitle('Word-fixation scalp maps · 224–304 ms · one scale per dataset\nOpen circle: uncorrected p < .05 only · Filled: max-|t| p < .05')
+    fig.savefig(output / 'matched_scalp_maps_dataset_scales.png', dpi=180)
+    fig.savefig(output / 'matched_scalp_maps_dataset_scales.svg')
     plt.close(fig)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--results-root', type=Path, required=True)
+    parser.add_argument('--plot-only', action='store_true',
+                        help='Redraw with dataset-specific scales and preserve the original result tables')
     args = parser.parse_args()
     root = args.results_root
     output = root / 'matched_scalp_maps_30hz'
@@ -107,6 +110,12 @@ def main():
         provenance[name] = dict(source=directory, units=saved.units, hashes=saved.hashes)
     output.mkdir(exist_ok=True)
     tests = pd.concat([panel[0] for panel in panels], ignore_index=True)
+    if args.plot_only:
+        original = pd.read_csv(output / 'electrode_and_region_tests.csv')
+        pd.testing.assert_frame_equal(tests, original, check_exact=False, rtol=1e-10, atol=1e-12)
+        render(panels, output)
+        print(f'Saved revised figure with separate dataset scales in {output}', flush=True)
+        return
     tests.to_csv(output / 'electrode_and_region_tests.csv', index=False)
     pd.concat([panel[1] for panel in panels], ignore_index=True).to_csv(output / 'reader_counts.csv', index=False)
     render(panels, output)
