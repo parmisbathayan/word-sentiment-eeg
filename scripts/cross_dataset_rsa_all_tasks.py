@@ -17,7 +17,6 @@ SCOPES = {
     'reading_2': [('teco', 'task2'), ('zuco', 'NR')],
     'reading_3': [('teco', 'task3'), ('zuco', 'TSR')],
 }
-LEGACY = {('teco', 'task1'), ('zuco', 'SR')}
 KEYS = ['task', 'sentence_key', 'tokenization_key', 'word_index', 'word']
 LABEL_FILE = 'annotations_reviewed_v2.csv'
 LABEL_SHA = 'df7b84241c5a1ef8e0f2551e5bc51d6b3280aa3686d75024548df4473046ab5f'
@@ -102,7 +101,8 @@ def load(thesis):
     duplicate |= has_signal & m.signal_sha256.duplicated(keep=False)
     keep=~duplicate.to_numpy()
     m=m.loc[keep].reset_index(drop=True)
-    m['source_key']=m.dataset.astype(str)+'/'+m.sentence_key.astype(str)+'/'+m.word_index.astype(str)
+    m['source_key']=(m.dataset.astype(str)+'/'+m.task.astype(str)+'/'+m.sentence_key.astype(str)
+                     +'/'+m.word_index.astype(str))
     m['reader']=m.dataset.astype(str)+'/'+m.subject.astype(str)
     return m,x[keep],p[keep],revised,dict(readers=proof,duplicates_removed=int(duplicate.sum()),
                                           revised_labels_sha256=LABEL_SHA)
@@ -139,7 +139,13 @@ def build_targets(thesis,meta,revised):
                 y[ix[rows]]=pd.Categorical(values,categories=classes).codes
                 proof.append(dict(dataset='zuco',task=task,**source))
         else:
-            y,classes,proof=old.target_labels(thesis,meta,target)
+            try:
+                y,classes,proof=old.target_labels(thesis,meta,target)
+            except FileNotFoundError as error:
+                print(f'UNAVAILABLE saved grammar annotations: {error.filename}',flush=True)
+                y=np.full(len(meta),-1,int)
+                classes=['NOUN','VERB','ADJ'] if target=='pos' else ['content','function']
+                proof=[dict(status='unavailable',source=error.filename)]
             truth=t.part_of_speech.map({'noun':'NOUN','verb':'VERB','adjective':'ADJ'}) if target=='pos' else t.grammatical_class
             y[np.flatnonzero(extra_teco)]=pd.Categorical(truth,categories=classes).codes
             proof.append(dict(dataset='teco',tasks=['task2','task3'],sha256=LABEL_SHA,
