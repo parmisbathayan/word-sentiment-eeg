@@ -207,7 +207,20 @@ def save_matrix(store,relative,matrices,gm,classes,title,work,mode='all_data_des
     b=io.BytesIO();np.savez_compressed(b,**arrays);store.bytes(str(relative)+'.npz',b.getvalue())
 
 
-def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,regroupings=3,inputs=INPUTS):
+def add_null_parts(aggregate, case):
+    for key, part in case.items():
+        values = np.asarray(part['null'], dtype=float)
+        if key not in aggregate:
+            aggregate[key] = dict(null=values.copy(), observed=0.0, modes=set(), count=0)
+        else:
+            aggregate[key]['null'] += values
+        result = aggregate[key]
+        result['observed'] += part['observed']
+        result['modes'].add(part['mode'])
+        result['count'] += 1
+
+
+def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,regroupings=3,inputs=INPUTS, *, task_scopes=None, joint_regroupings=False):
     import tempfile
     from sklearn.impute import SimpleImputer
     from sklearn.preprocessing import StandardScaler
@@ -241,7 +254,7 @@ def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,reg
                             saved=json.loads(gzip.decompress(marker.read_bytes()))
                             if digest({k:v for k,v in saved.items() if k!='checksum'})!=saved['checksum']:raise ValueError('Case checkpoint checksum failed')
                             rows.extend(saved['rows']);failures.extend(saved['unavailable'])
-                            for k,v in saved['nulls'].items():nulls.setdefault(k,[]).append(v)
+                            add_null_parts(nulls,saved['nulls'])
                             print('  KEEP completed RSA case:',rel,flush=True);continue
                         valid=te[y[te]>=0];case_rows=[];missing=[];case_null={}
                         try:groups,gm,excluded=c.exact_groups(meta,y,valid,40,4,c.stable_seed(c.SEED,target,mode,repeat),range(len(classes)))
@@ -258,35 +271,58 @@ def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,reg
                         if inp=='full_0_800':vectors['pre_onset']=c.average(pre_scaled,groups)
                         props=c.average(prop,groups)
                         for rep,v in vectors.items():
-                            packs={};metric='pearson' if rep in ['features','pre_onset'] else 'cosine'
-                            for left,right in PAIRS:
-                                setting=dict(mode=mode,input=inp,target=target,representation=rep,regrouping=repeat,matrix=left+'_'+right)
-                                try:
-                                    inference=repeat==0 and mode!='all_data_descriptive'
-                                    result,null,pack=c.rsa_case(v,gm,left,right,metric,permutations if inference else 0,c.stable_seed(c.SEED,target),props)
-                                    key='/'.join([inp,target,rep,left+'_'+right])
-                                    if inference:case_null[key]=dict(null=null.tolist(),observed=result['rsa_rho'],mode=mode)
-                                    case_rows.append(dict(**setting,**result,status='completed',trials_per_average=40,excluded_reader_tasks=len(excluded)))
-                                    packs[(left,right)]=pack
-                                except ValueError as error:missing.append(dict(**setting,reason=str(error)))
-                            if mode in ['all_data_descriptive','reader_fold1'] and inp=='full_0_800' and repeat==0 and len(packs)==3:
-                                save_matrix(store,Path('plots')/mode/target/rep,packs,gm,classes,f'{target} | {rep} | {metric}',work,mode)
+                            metric='pearson' if rep in ['features','pre_onset'] else 'cosine'
+                            for scope, tasks in (task_scopes or {'pooled': None}).items():
+                                ix = np.arange(len(gm)) if tasks is None else np.flatnonzero(
+                                    np.logical_or.reduce([gm.dataset.eq(d) & gm.task.eq(t) for d,t in tasks]))
+                                scope_meta = gm.iloc[ix].reset_index(drop=True)
+                                packs={}
+                                scope_setting = {'scope': scope} if task_scopes else {}
+                                for left,right in PAIRS:
+                                    setting=dict(**scope_setting,mode=mode,input=inp,target=target,representation=rep,
+                                                 regrouping=repeat,matrix=left+'_'+right)
+                                    try:
+                                        inference=(joint_regroupings or repeat==0) and mode!='all_data_descriptive'
+                                        seed=c.stable_seed(c.SEED,target)
+                                        result,null,pack=c.rsa_case(v[ix],scope_meta,left,right,metric,
+                                            permutations if inference and not joint_regroupings else 0,seed,props[ix])
+                                        key='/'.join(([scope] if task_scopes else [])+[inp,target,rep,left+'_'+right])
+                                        if inference:
+                                            if joint_regroupings:
+                                                from cross_dataset_rsa_regroup_test import edge_null, rank_edges
+                                                null=edge_null(rank_edges(v[ix],scope_meta,left,right,metric),permutations,seed)
+                                                if not np.isfinite(null).all():raise ValueError('Nonfinite reader null')
+                                            case_null[key]=dict(null=null.tolist(),observed=result['rsa_rho'],mode=mode)
+                                        scoped_excluded = excluded if tasks is None else [
+                                            row for row in excluded if (row['dataset'],row['task']) in tasks]
+                                        case_rows.append(dict(**setting,**result,status='completed',trials_per_average=40,
+                                                              excluded_reader_tasks=len(scoped_excluded)))
+                                        packs[(left,right)]=pack
+                                    except ValueError as error:missing.append(dict(**setting,reason=str(error)))
+                                if (scope=='pooled' and mode in ['all_data_descriptive','reader_fold1']
+                                        and inp=='full_0_800' and repeat==0 and len(packs)==3):
+                                    save_matrix(store,Path('plots')/mode/target/rep,packs,scope_meta,classes,
+                                                f'{target} | {rep} | {metric}',work,mode)
                         saved=dict(rows=case_rows,rows_sha256=digest(case_rows),unavailable=missing,nulls=case_null)
                         saved['checksum']=digest(saved)
                         store.bytes(rel/'result.json.gz',gzip.compress(json.dumps(saved,sort_keys=True,allow_nan=False).encode(),mtime=0));rows.extend(case_rows);failures.extend(missing)
-                        for k,v in case_null.items():nulls.setdefault(k,[]).append(v)
+                        add_null_parts(nulls,case_null)
                         print(f'  SAVED {rel}: {len(case_rows)} matrices; {len(missing)} unavailable',flush=True)
     results=pd.DataFrame(rows)
     # Immutable case JSON sorts keys; export the same CSV column order on resume.
     results=results.reindex(sorted(results.columns),axis=1)
     summary=[]
     for key,parts in sorted(nulls.items()):
-        inp,target,rep,pair=key.split('/')
-        record=dict(input=inp,target=target,representation=rep,matrix=pair,regrouping=0,completed_folds=len(parts),
-                    rsa_rho_mean=float(np.mean([p['observed'] for p in parts])),mode='held_out_readers')
+        scope,inp,target,rep,pair=(key if task_scopes else 'pooled/'+key).split('/')
+        record=dict(input=inp,target=target,representation=rep,matrix=pair,regrouping=0,completed_folds=len(parts['modes']),
+                    **({'scope':scope,'regroupings':regroupings} if task_scopes else {}),
+                    rsa_rho_mean=float(parts['observed']/parts['count']),mode='held_out_readers')
         # Require all three reader folds: incomplete coverage never becomes a successful inference.
-        if len(parts)==3:
-            n=np.mean([p['null'] for p in parts],axis=0);obs=record['rsa_rho_mean']
+        expected = 3 * regroupings if joint_regroupings else 3
+        if task_scopes:
+            record['completed_fold_regroupings']=parts['count']
+        if parts['count']==expected and len(parts['modes'])==3:
+            n=parts['null']/parts['count'];obs=record['rsa_rho_mean']
             record['reader_conditional_p']=float((1+np.sum(n>=obs-1e-12))/(len(n)+1))
         else:record['reader_conditional_p']=None
         summary.append(record)
@@ -296,22 +332,25 @@ def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,reg
         for method,column in [('holm','holm_p'),('bh','bh_fdr_q')]:frame.loc[good,column]=c.corrected_p(frame.loc[good,'reader_conditional_p'].to_numpy(),method)
         frame['correction_family_size']=int(good.sum())
     store.bytes('results.csv',csv_bytes(results));store.bytes('heldout_summary.csv',csv_bytes(frame))
-    store.bytes('unavailable.csv',csv_bytes(pd.DataFrame(failures,columns=['mode','input','target','representation','regrouping','matrix','reason'])))
+    store.bytes('unavailable.csv',csv_bytes(pd.DataFrame(failures,columns=(['scope'] if task_scopes else [])+['mode','input','target','representation','regrouping','matrix','reason'])))
     store.json('vae_diagnostics.json',all_diagnostics)
     if len(frame):
         import matplotlib
         matplotlib.use('Agg')
         import matplotlib.pyplot as plt
+        if task_scopes:frame_for_plot=frame.loc[frame.scope.eq('pooled')]
+        else:frame_for_plot=frame
         fig,axes=plt.subplots(len(targets),3,figsize=(13,max(3,2.7*len(targets))),squeeze=False)
         for ri,target in enumerate(targets):
             for ci,(a,b) in enumerate(PAIRS):
-                g=frame[(frame.target==target)&(frame.matrix==a+'_'+b)&(frame.input=='full_0_800')]
+                g=frame_for_plot[(frame_for_plot.target==target)&(frame_for_plot.matrix==a+'_'+b)&(frame_for_plot.input=='full_0_800')]
                 ax=axes[ri,ci]
                 if len(g):
                     ax.bar(np.arange(len(g)),g.rsa_rho_mean,color=['#33658a' if x=='features' else '#999999' if x=='pre_onset' else '#2a9d8f' for x in g.representation])
                     ax.set_xticks(np.arange(len(g)),[s.replace('vae_','VAE ').replace('_',' ') for s in g.representation],rotation=25,ha='right',fontsize=7)
                 ax.axhline(0,color='black',lw=.6);ax.set_ylim(-1,1);ax.set_title(target+' | '+a+' × '+b,fontsize=9);ax.set_ylabel('Mean held-out RSA rho')
-        fig.suptitle('Primary grouping; mean of 3 reader folds. Bars are effects, not significance. See corrected p/q table.',fontsize=10)
+        fig.suptitle('Mean of 3 reader folds and 3 regroupings' if joint_regroupings else
+                     'Primary grouping; mean of 3 reader folds', fontsize=10)
         fig.tight_layout(rect=(0,0,1,.97));path=work/'overview.png' if work.exists() else Path(tempfile.gettempdir())/'rsa-overview.png'
         fig.savefig(path,dpi=125);plt.close(fig);store.file('overview.png',path,reuse_committed=True)
     return results,frame
