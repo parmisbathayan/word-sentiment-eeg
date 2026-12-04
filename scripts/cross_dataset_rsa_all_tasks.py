@@ -22,6 +22,7 @@ LABEL_FILE = 'annotations_reviewed_v2.csv'
 LABEL_SHA = 'df7b84241c5a1ef8e0f2551e5bc51d6b3280aa3686d75024548df4473046ab5f'
 BUDGET = 650_000_000
 VAE_CLIP_STD = 12.0
+MAX_ABS_CACHED_VOLTAGE_UV = 10_000.0
 
 
 def read_rows(path):
@@ -46,6 +47,20 @@ def verified_labels(prepared):
     if not table.annotation_status.isin(['agent_reviewed_not_human_gold','human_reviewed']).all():
         raise ValueError('Expected fully reviewed TeCo annotations')
     return table
+
+
+def audit_voltage(meta, post, pre):
+    """Flag corrupted epochs using a fixed, label-independent cache sanity limit."""
+    post_peak = np.max(np.abs(post.astype(np.float64)), axis=1)
+    pre_peak = np.max(np.abs(pre.astype(np.float64)), axis=1)
+    finite = np.isfinite(post_peak) & np.isfinite(pre_peak)
+    excessive = finite & (np.maximum(post_peak, pre_peak) > MAX_ABS_CACHED_VOLTAGE_UV)
+    bad = ~finite | excessive
+    removed = meta.loc[bad, ['dataset','task','subject','event_id']].copy()
+    removed['post_max_abs_uV'] = post_peak[bad]
+    removed['pre_max_abs_uV'] = pre_peak[bad]
+    removed['reason'] = np.where(finite[bad], 'outside_cache_voltage_sanity_limit', 'nonfinite_cached_feature')
+    return bad, removed
 
 
 def load(thesis):
@@ -95,18 +110,23 @@ def load(thesis):
         if tasks.subject.nunique()!=12:
             raise ValueError(f'{dataset}: reader IDs differ across tasks')
     x,p=np.concatenate(post),np.concatenate(pre)
-    if x.shape!=(len(m),48) or p.shape!=(len(m),12) or not np.isfinite(x).all() or not np.isfinite(p).all():
-        raise ValueError('Expected 48 post-onset and 12 pre-onset finite features')
+    if x.shape!=(len(m),48) or p.shape!=(len(m),12):
+        raise ValueError('Expected 48 post-onset and 12 pre-onset features')
+    invalid, voltage_audit = audit_voltage(m,x,p)
     duplicate=m.duplicated(['dataset','task','subject','sentence_position','onset_sample_sentence_0based'],keep=False)
     has_signal=m.signal_sha256.notna() & m.signal_sha256.ne('')
     duplicate |= has_signal & m.signal_sha256.duplicated(keep=False)
-    keep=~duplicate.to_numpy()
+    keep=~(duplicate.to_numpy() | invalid)
     m=m.loc[keep].reset_index(drop=True)
+    if not m.groupby(['dataset','task']).subject.nunique().reindex(sizes.index).eq(sizes).all():
+        raise ValueError('Cache quality exclusions removed all events from at least one reader/task')
     m['source_key']=(m.dataset.astype(str)+'/'+m.task.astype(str)+'/'+m.sentence_key.astype(str)
                      +'/'+m.word_index.astype(str))
     m['reader']=m.dataset.astype(str)+'/'+m.subject.astype(str)
     return m,x[keep],p[keep],revised,dict(readers=proof,duplicates_removed=int(duplicate.sum()),
-                                          revised_labels_sha256=LABEL_SHA)
+                                          cache_voltage_invalid_removed=int(invalid.sum()),
+                                          cache_voltage_duplicate_overlap=int((invalid & duplicate.to_numpy()).sum()),
+                                          revised_labels_sha256=LABEL_SHA),voltage_audit
 
 
 def build_targets(thesis,meta,revised):
@@ -175,7 +195,7 @@ def main():
     p.add_argument('--preflight',action='store_true')
     p.add_argument('--free-drive-bytes',type=int,required=True)
     args=p.parse_args()
-    root=args.thesis_root/'Results/word_sentiment_eeg/cross_dataset_rsa_all_tasks_v2'
+    root=args.thesis_root/'Results/word_sentiment_eeg/cross_dataset_rsa_all_tasks_v3'
     lock=Path(tempfile.gettempdir(),'cross-dataset-rsa-all-tasks.lock').open('a+')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     store=ImmutableStore(root,BUDGET)
@@ -187,7 +207,11 @@ def main():
             if file_digest(root/name)!=sha:raise ValueError('Completed output changed: '+name)
         print('KEEP VERIFIED COMPLETE ALL-TASK RSA',flush=True)
         return
-    m,x,p,labels,proof=load(args.thesis_root)
+    m,x,p,labels,proof,voltage_audit=load(args.thesis_root)
+    store.bytes('invalid_feature_events.csv',old.csv_bytes(voltage_audit))
+    print(f'CACHE VOLTAGE AUDIT: removed {len(voltage_audit)} invalid feature rows',flush=True)
+    if len(voltage_audit):
+        print(voltage_audit.groupby(['dataset','task','reason']).size().to_string(),flush=True)
     targets,definitions=build_targets(args.thesis_root,m,labels)
     counts=coverage(m,targets)
     store.json('source_identity.json',proof)
@@ -203,6 +227,7 @@ def main():
     if sys.platform=='darwin' or not torch.cuda.is_available():raise SystemExit('Use the GPU cloud runtime')
     store.json('protocol.json',dict(task1_reference=old.SPEC,scopes=SCOPES,budget=BUDGET,
         vae_clip_standardized_input=VAE_CLIP_STD,
+        max_abs_cached_regional_voltage_uV=MAX_ABS_CACHED_VOLTAGE_UV,
         inference='Three held-out-reader folds and all-data descriptive; mean across all 3 regroupings for inference',
         software={n:version(n) for n in ('numpy','pandas','scipy','torch','scikit-learn','matplotlib')},
         checksums={name:file_digest(old.ROOT/'scripts'/name) for name in (
