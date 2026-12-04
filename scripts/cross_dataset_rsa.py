@@ -140,11 +140,27 @@ def load_torch(path):
     except Exception as error:raise ValueError('Unreadable own VAE checkpoint: '+str(path)) from error
 
 
-def fit_representations(meta,X,fit,val,out,store,device,epochs,seed,evaluation=None):
+def vae_input(z, clip):
+    if not np.isfinite(z).all():
+        raise ValueError('Standardized EEG features must be finite before VAE fitting')
+    return np.clip(z,-clip,clip) if clip is not None else z
+
+
+def fit_representations(meta,X,fit,val,out,store,device,epochs,seed,evaluation=None, *, vae_clip=None):
     ds=meta.dataset.astype(str).to_numpy()
     balanced=c.balanced_sample(meta,fit,12000,seed);vix=c.balanced_sample(meta,val,3000,seed+1)
     transform=c.SharedTransform().fit(X[balanced],ds[balanced]);z=transform.transform(X,ds)
     pca=c.PCA(n_components=min(8,z.shape[1]-1),svd_solver='full').fit(z[balanced])
+    vz=vae_input(z,vae_clip)
+    stability={}
+    if vae_clip is not None:
+        absolute=np.abs(z)
+        stability=dict(vae_input_clip_std=vae_clip,
+                       vae_train_max_abs_std=float(absolute[fit].max()),
+                       vae_validation_max_abs_std=float(absolute[vix].max()),
+                       vae_train_fraction_clipped=float(np.mean(absolute[fit]>vae_clip)),
+                       vae_validation_fraction_clipped=float(np.mean(absolute[vix]>vae_clip)))
+        print(f'  VAE input stability: {stability}',flush=True)
     modelpath=store.root/out/'model.pt';marker=store.root/out/'complete.json'
     if marker.exists():
         mark=read(marker)
@@ -157,14 +173,15 @@ def fit_representations(meta,X,fit,val,out,store,device,epochs,seed,evaluation=N
             sha=statepath.with_suffix('.sha256')
             if sha.exists() and sha.read_text().strip()==file_digest(statepath):state=load_torch(statepath)
             else:print('Uncommitted/torn VAE progress ignored; rebuilding this unfinished small model',flush=True)
-        model,history=c.train_vae(z[fit],z[vix],ds[fit],ds[vix],seed,epochs,device,state,
+        model,history=c.train_vae(vz[fit],vz[vix],ds[fit],ds[vix],seed,epochs,device,state,
                                   lambda state:overwrite_state(store,out/'progress.pt',state))
         store.bytes(out/'model.pt',torch_bytes(dict(weights={k:v.detach().cpu() for k,v in model.state_dict().items()},history=history)))
         store.json(out/'complete.json',dict(sha256=file_digest(modelpath),epochs=len(history)))
     store.json(out/'history.json',history)
-    emb=c.embeddings(model,z,device)
+    emb=c.embeddings(model,vz,device)
     evaluation=vix if evaluation is None else np.asarray(evaluation,int)
-    diagnostic=c.latent_diagnostics(model,z[evaluation],ds[evaluation],meta.reader.iloc[evaluation].to_numpy(),device)
+    diagnostic=c.latent_diagnostics(model,vz[evaluation],ds[evaluation],meta.reader.iloc[evaluation].to_numpy(),device)
+    diagnostic.update(stability)
     diagnostic.update(fitting_trials=len(fit),validation_trials=len(vix),pca_variance_explained=pca.explained_variance_ratio_.tolist(),
                       dataset_scalar_scales=transform.scales,training_event_digest=digest(meta.event_id.iloc[fit].tolist()),
                       validation_event_digest=digest(meta.event_id.iloc[vix].tolist()),
@@ -220,7 +237,7 @@ def add_null_parts(aggregate, case):
         result['count'] += 1
 
 
-def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,regroupings=3,inputs=INPUTS, *, task_scopes=None, joint_regroupings=False):
+def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,regroupings=3,inputs=INPUTS, *, task_scopes=None, joint_regroupings=False, vae_clip=None):
     import tempfile
     from sklearn.impute import SimpleImputer
     from sklearn.preprocessing import StandardScaler
@@ -243,7 +260,8 @@ def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,reg
             for ii,inp in enumerate(inputs):
                 print(f'REPRESENTATION {mi+1}/{len(modes)} {mode}; input {ii+1}/{len(inputs)} {inp}',flush=True)
                 X=c.input_view(post,inp);prefix=Path('models')/mode/inp
-                z,pca,model,emb,diagnostic=fit_representations(meta,X,fit,val,prefix,store,device,epochs,c.stable_seed(c.SEED,mode,inp),te)
+                z,pca,model,emb,diagnostic=fit_representations(meta,X,fit,val,prefix,store,device,epochs,c.stable_seed(c.SEED,mode,inp),te,vae_clip=vae_clip)
+                vz=z if vae_clip is None else vae_input(z,vae_clip)
                 all_diagnostics.append(dict(mode=mode,input=inp,**diagnostic))
                 for ti,(target,(y,classes)) in enumerate(targets.items()):
                     print(f'  TARGET {ti+1}/{len(targets)} {target}: exact40, {regroupings} fixed regroupings',flush=True)
@@ -267,7 +285,7 @@ def run(meta,post,pre,targets,store,device='cpu',epochs=60,permutations=9999,reg
                         averaged_z=c.average(z,groups)
                         vectors={'features':averaged_z,'pca':pca.transform(averaged_z).astype(np.float32),
                                  'vae_average_embeddings':c.average(emb,groups),
-                                 'vae_encode_average':c.embeddings(model,averaged_z,device)}
+                                 'vae_encode_average':c.embeddings(model,averaged_z if vae_clip is None else c.average(vz,groups),device)}
                         if inp=='full_0_800':vectors['pre_onset']=c.average(pre_scaled,groups)
                         props=c.average(prop,groups)
                         for rep,v in vectors.items():

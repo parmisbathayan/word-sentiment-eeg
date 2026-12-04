@@ -21,6 +21,7 @@ KEYS = ['task', 'sentence_key', 'tokenization_key', 'word_index', 'word']
 LABEL_FILE = 'annotations_reviewed_v2.csv'
 LABEL_SHA = 'df7b84241c5a1ef8e0f2551e5bc51d6b3280aa3686d75024548df4473046ab5f'
 BUDGET = 650_000_000
+VAE_CLIP_STD = 12.0
 
 
 def read_rows(path):
@@ -174,7 +175,7 @@ def main():
     p.add_argument('--preflight',action='store_true')
     p.add_argument('--free-drive-bytes',type=int,required=True)
     args=p.parse_args()
-    root=args.thesis_root/'Results/word_sentiment_eeg/cross_dataset_rsa_all_tasks_v1'
+    root=args.thesis_root/'Results/word_sentiment_eeg/cross_dataset_rsa_all_tasks_v2'
     lock=Path(tempfile.gettempdir(),'cross-dataset-rsa-all-tasks.lock').open('a+')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     store=ImmutableStore(root,BUDGET)
@@ -201,12 +202,13 @@ def main():
     from importlib.metadata import version
     if sys.platform=='darwin' or not torch.cuda.is_available():raise SystemExit('Use the GPU cloud runtime')
     store.json('protocol.json',dict(task1_reference=old.SPEC,scopes=SCOPES,budget=BUDGET,
+        vae_clip_standardized_input=VAE_CLIP_STD,
         inference='Three held-out-reader folds and all-data descriptive; mean across all 3 regroupings for inference',
         software={n:version(n) for n in ('numpy','pandas','scipy','torch','scikit-learn','matplotlib')},
         checksums={name:file_digest(old.ROOT/'scripts'/name) for name in (
             'cross_dataset_rsa_all_tasks.py','cross_dataset_rsa.py','cross_dataset_rsa_core.py',
             'cross_dataset_rsa_regroup_test.py','analyze_trial_archive.py','linguistic_targets.py')}))
-    result, summary=old.run(m,x,p,targets,store,'cuda',task_scopes=SCOPES,joint_regroupings=True)
+    result, summary=old.run(m,x,p,targets,store,'cuda',task_scopes=SCOPES,joint_regroupings=True,vae_clip=VAE_CLIP_STD)
     checksums={str(f.relative_to(root)):file_digest(f) for f in root.rglob('*') if f.is_file()
                and f.relative_to(root).as_posix() not in {'complete.json','runtime_status.json','preflight_status.json'}}
     store.json('complete.json',dict(status='completed',result_rows=len(result),heldout_rows=len(summary),checksums=checksums))
