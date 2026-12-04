@@ -34,18 +34,33 @@ def sign_flip_tests(differences):
     return observed, (stats >= threshold).mean(axis=0), (stats.max(axis=1)[:, None] >= threshold).mean(axis=0)
 
 
-def comparison(saved, task, name):
+def reader_traces(saved, task):
     classes = [saved.groups.index(label) for label in ('positive', 'negative')]
     readers = [r for r in saved.records if r.task == task and np.all(r.counts[classes] >= 5)]
-    traces = np.stack([r.means[classes] for r in readers])
+    return classes, readers, np.stack([r.means[classes] for r in readers])
+
+
+def window_voltage(traces, times, window):
     # Integrate on native timestamps, interpolating only the common endpoints.
-    start, stop = WINDOW
-    times = saved.times
+    start, stop = window
     inner = (times > start) & (times < stop)
     grid = np.r_[start, times[inner], stop]
-    boundaries = np.apply_along_axis(lambda wave: np.interp(WINDOW, times, wave), -1, traces)
+    boundaries = np.apply_along_axis(lambda wave: np.interp(window, times, wave), -1, traces)
     waves = np.concatenate((boundaries[..., :1], traces[..., inner], boundaries[..., 1:]), axis=-1)
-    means = np.sum((waves[..., 1:] + waves[..., :-1]) * np.diff(grid) / 2, axis=-1) / (stop - start)
+    return np.sum((waves[..., 1:] + waves[..., :-1]) * np.diff(grid) / 2, axis=-1) / (stop - start)
+
+
+def plot_coordinates(saved):
+    montage = saved.montage
+    if saved.dataset == 'teco':
+        montage = montage.assign(X=montage.Y, Y=-montage.X)
+    xy, _ = scalp_geometry(montage)
+    return xy
+
+
+def comparison(saved, task, name):
+    classes, readers, traces = reader_traces(saved, task)
+    means = window_voltage(traces, saved.times, WINDOW)
     contrast = means[:, 0] - means[:, 1]
     montage = saved.montage
     regions = montage.region.to_numpy()
@@ -62,21 +77,22 @@ def comparison(saved, task, name):
                                 t=stats, p_uncorrected=raw, p_max_t=adjusted))
     counts = pd.DataFrame([dict(dataset=name, reader=r.subject, positive=int(r.counts[classes[0]]),
                                 negative=int(r.counts[classes[1]])) for r in readers])
-    if saved.dataset == 'teco':
-        montage = montage.assign(X=montage.Y, Y=-montage.X)
-    xy, _ = scalp_geometry(montage)
-    return results, counts, xy, (positives, negatives, contrast.mean(axis=0))
+    return results, counts, plot_coordinates(saved), (positives, negatives, contrast.mean(axis=0))
 
 
-def render(panels, output):
+def render(panels, output, *, row_windows=None, limits=None,
+           filename='matched_scalp_maps_dataset_scales', title=None):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(2, 3, figsize=(11, 7.5), layout='constrained')
-    for axes_row, (results, _, xy, maps) in zip(axes, panels):
+    for index, (axes_row, (results, _, xy, maps)) in enumerate(zip(axes, panels)):
         name = results.dataset.iloc[0]
-        limit = np.abs(maps).max() or 1.0
+        limit = limits[index] if limits is not None else (np.abs(maps).max() or 1.0)
+        if row_windows is not None:
+            start, stop = row_windows[index]
+            name = f'{name} · {start}–{stop} ms'
         for ax, values, title in zip(axes_row, maps, ('Positive', 'Negative', 'Positive − negative')):
             im = topography(ax, values, xy, limit, f'{name} · {title}')
         sensors = results.query("kind == 'electrode'")
@@ -86,11 +102,12 @@ def render(panels, output):
         axes_row[-1].scatter(*xy[corrected].T, s=39, facecolors='black', edgecolors='white')
         axes_row[-1].text(0, -1.10, f'{uncorrected.sum()} uncorrected · {corrected.sum()} corrected',
                           ha='center', va='top', fontsize=9)
-        unit = 'Assumed µV' if name == 'TeCo task 1' else 'µV'
+        unit = 'Assumed µV' if name.startswith('TeCo') else 'µV'
         fig.colorbar(im, ax=axes_row.tolist(), shrink=.72, label=f'{name} voltage ({unit})')
-    fig.suptitle('Word-fixation scalp maps · 224–304 ms · one scale per dataset\nOpen circle: uncorrected p < .05 only · Filled: max-|t| p < .05')
-    fig.savefig(output / 'matched_scalp_maps_dataset_scales.png', dpi=180)
-    fig.savefig(output / 'matched_scalp_maps_dataset_scales.svg')
+    fig.suptitle((title or 'Word-fixation scalp maps · 224–304 ms · one scale per dataset')
+                 + '\nOpen: uncorrected p < .05 only · Filled: max-|t| p < .05')
+    fig.savefig(output / (filename + '.png'), dpi=180)
+    fig.savefig(output / (filename + '.svg'))
     plt.close(fig)
 
 
