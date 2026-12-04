@@ -17,7 +17,7 @@ def reader_maps(volts):
     return np.stack((volts[:, 0], volts[:, 1], volts[:, 0] - volts[:, 1]), axis=1)
 
 
-def common_grid(profiles, resolution=151):
+def interpolated_grids(profiles, resolution=151):
     """Average the two dataset maps only where both native layouts have support."""
     from scipy.interpolate import LinearNDInterpolator
 
@@ -30,6 +30,11 @@ def common_grid(profiles, resolution=151):
     support = (x * x + y * y <= 1) & np.isfinite(grids).all(axis=(0, 1))
     if not support.any():
         raise ValueError('The two electrode layouts have no common grid support')
+    return x, y, support, grids
+
+
+def common_grid(profiles, resolution=151):
+    x, y, support, grids = interpolated_grids(profiles, resolution)
     pooled = np.full(grids.shape[1:], np.nan)
     pooled[:, support] = grids[:, :, support].mean(axis=0)
     return x, y, support, pooled
@@ -49,20 +54,21 @@ def reader_figure(plt, name, readers, coords, values, output):
     plt.close(fig)
 
 
-def pooled_figure(plt, x, y, maps, output):
+def pooled_figure(plt, x, y, maps, output, *, titles=TITLES,
+                  unit='Voltage (TeCo units assumed µV)', heading=None):
     from matplotlib.patches import Circle
 
     fig, axes = plt.subplots(1, 3, figsize=(10, 3.8), layout='constrained')
     limit = np.nanmax(np.abs(maps)) or 1.0
-    for ax, values, title in zip(axes, maps, TITLES):
+    for ax, values, title in zip(axes, maps, titles):
         im = ax.imshow(values, extent=(x.min(), x.max(), y.min(), y.max()), origin='lower',
                        cmap='RdYlBu_r', vmin=-limit, vmax=limit)
         ax.add_patch(Circle((0, 0), 1, fill=False, lw=.7, color='black'))
         ax.plot([-.08, 0, .08], [1, 1.13, 1], color='black', lw=.7)
         ax.set(xlim=(-1.1, 1.1), ylim=(-1.1, 1.15), title=title)
         ax.axis('off')
-    fig.colorbar(im, ax=axes, shrink=.76, label='Voltage (TeCo units assumed µV)')
-    fig.suptitle('ZuCo SR + TeCo task 1 · equal dataset weights · 224–304 ms\n'
+    fig.colorbar(im, ax=axes, shrink=.76, label=unit)
+    fig.suptitle(heading or 'ZuCo SR + TeCo task 1 · equal dataset weights · 224–304 ms\n'
                  'Common scalp-grid coverage · descriptive average')
     fig.savefig(output, dpi=180)
     plt.close(fig)
