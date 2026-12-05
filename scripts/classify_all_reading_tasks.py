@@ -382,6 +382,8 @@ def main():
     p.add_argument('--suite',choices=['core','language','numeric'],default='core')
     p.add_argument('--scope',choices=['all','pooled','individual'],default='all')
     p.add_argument('--preflight',action='store_true')
+    p.add_argument('--parallel-suite',action='store_true',
+                   help='Use suite-scoped provenance and storage accounting for a separate Colab session')
     p.add_argument('--free-drive-bytes',type=int,required=True)
     args=p.parse_args()
     if sys.platform=='darwin':
@@ -389,16 +391,21 @@ def main():
     root=args.thesis_root/RESULTS/OUTPUT
     lock=Path(tempfile.gettempdir(),'classification-all-reading-tasks.lock').open('a+')
     fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    store=ImmutableStore(root,BUDGET)
-    if args.free_drive_bytes < max(0,BUDGET-store.used):
-        raise OSError('Insufficient mounted Drive space for classification output cap')
+    suite_prefix=Path(args.suite)
+    store_root,case_prefix,budget=(root/suite_prefix,Path(),BUDGET//2) if args.parallel_suite else (root,suite_prefix,BUDGET)
+    print(f'CHECKPOINT STORE: {store_root}',flush=True)
+    store=ImmutableStore(store_root,budget)
+    if args.free_drive_bytes < max(0,budget-store.used):
+        raise OSError(f'Mounted Drive reports {args.free_drive_bytes/1e6:.0f} MB free. '
+                      f'This run reserves up to {max(0,budget-store.used)/1e6:.0f} MB. '
+                      'Mount the Zyion Drive with the saved caches and more free space.')
     datasets=TASKS if args.dataset=='both' else [args.dataset]
     scopes={dataset:(['pooled'] if args.scope=='pooled' else TASKS[dataset]
                      if args.scope=='individual' else ['pooled',*TASKS[dataset]]) for dataset in datasets}
     pending=[]
     for dataset,names in scopes.items():
         for scope in names:
-            run=matched.Partition(store,Path(args.suite)/dataset/scope)
+            run=matched.Partition(store,case_prefix/dataset/scope)
             complete=run.root/'complete.json'
             if not args.preflight and complete.is_file():
                 marker=model.read(complete)
