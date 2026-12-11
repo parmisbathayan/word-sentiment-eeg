@@ -113,4 +113,3 @@ def coefficients(xx, xy):
     if np.linalg.matrix_rank(xx) != 2 or not np.isfinite(xy).all():
         raise ValueError('Gaze x and y do not independently vary in the fitted recording set')
     return np.linalg.solve(xx, xy)
-

@@ -57,26 +57,32 @@ def save_state(run,items,failures,expected,fingerprint,stage):
     return state
 
 
-def summarize(run,items,montage):
+def summarize(run,items,montage,*,means=None,suffix="",task="task1"):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    run=Path(run); plots=run/'plots';plots.mkdir(exist_ok=True)
+    run=Path(run); plots=run/'plots';plots.mkdir(parents=True,exist_ok=True)
+
+    def name_with_suffix(name):
+        p = Path(name)
+        return p.stem + suffix + p.suffix
+
     # Regenerate only this runner's figures; a previously eligible comparison
     # must not leave a stale plot when a source change removes its last reader.
     for name in ['pooled_neutral_regions.png','strict_neutral_regions.png','source_neutral_regions.png',
                  'sensor_regions.png',*[f'{reader}_regions.png' for reader in READERS]]:
-        (plots/name).unlink(missing_ok=True)
+        (plots/name_with_suffix(name)).unlink(missing_ok=True)
     for name in ('pooled_neutral_grand_average.npz','strict_neutral_grand_average.npz','source_neutral_grand_average.npz'):
-        (run/name).unlink(missing_ok=True)
+        (run/name_with_suffix(name)).unlink(missing_ok=True)
     channels=montage.channel.tolist();regions=list(dict.fromkeys(montage.region))
-    montage.to_csv(run/'channel_regions.csv',index=False)
-    means={}
-    for item in items:
-        with np.load(Path(item['output_dir'])/'class_means.npz',allow_pickle=False) as arrays:
-            means[item['subject']]=arrays['means'].copy()
+    montage.to_csv(run/name_with_suffix('channel_regions.csv'),index=False)
+    if means is None:
+        means={}
+        for item in items:
+            with np.load(Path(item['output_dir'])/'class_means.npz',allow_pickle=False) as arrays:
+                means[item['subject']]=arrays['means'].copy()
     counts=pd.DataFrame([{'subject':i['subject'],'group':g,'accepted_epochs':i['counts'][g]} for i in items for g in GROUPS])
-    counts.to_csv(run/'class_counts.csv',index=False)
+    counts.to_csv(run/name_with_suffix('class_counts.csv'),index=False)
     csvrows=[];windows=[];rosters={}
     colors={'negative':'#c43b45','neutral':'#777777','positive':'#267d50',
             'neutral_in_neutral_sentence':'#2765a4','neutral_in_source_neutral_sentence':'#a35c18'}
@@ -91,7 +97,7 @@ def summarize(run,items,montage):
             continue
         data=np.stack([means[r][indices] for r in readers])
         average=data.mean(axis=0)
-        atomic_npz(run/f'{comparison}_grand_average.npz',means=average,reader_means=data,
+        atomic_npz(run/name_with_suffix(f'{comparison}_grand_average.npz'),means=average,reader_means=data,
                    readers=np.array(readers),classes=np.array(groups),channels=np.array(channels),times_ms=TIMES_MS)
         fig,axes=plt.subplots(2,3,figsize=(15,8),sharex=True,sharey=True)
         for ax,region in zip(axes.flat,regions):
@@ -110,8 +116,8 @@ def summarize(run,items,montage):
             ax.set_xlabel('First-fixation onset (ms)');ax.set_ylabel('Amplitude (assumed µV)')
         axes.flat[0].legend(fontsize=8)
         uncertainty='Shading: between-reader SEM' if len(readers)>1 else 'One reader: between-reader SEM unavailable; no uncertainty band'
-        fig.suptitle(f'TeCo task1 · {comparison} · {len(readers)} equally weighted readers\n{uncertainty}; overlapping fixation responses not deconvolved')
-        fig.tight_layout();fig.savefig(plots/f'{comparison}_regions.png',dpi=140);plt.close(fig)
+        fig.suptitle(f'TeCo {task} · {comparison} · {len(readers)} equally weighted readers\n{uncertainty}; overlapping fixation responses not deconvolved')
+        fig.tight_layout();fig.savefig(plots/name_with_suffix(f'{comparison}_regions.png'),dpi=140);plt.close(fig)
     for reader,values in means.items():
         fig,axes=plt.subplots(2,3,figsize=(15,8),sharex=True,sharey=True)
         item=next(i for i in items if i['subject']==reader)
@@ -130,10 +136,10 @@ def summarize(run,items,montage):
             ax.set_title(region);ax.axvline(0,color='k',lw=.5);ax.axhline(0,color='k',lw=.5)
             ax.set_xlabel('First-fixation onset (ms)');ax.set_ylabel('Amplitude (assumed µV)')
         axes.flat[0].legend(fontsize=7);fig.suptitle(f'TeCo {reader}: descriptive class averages, no trial-level error bars')
-        fig.tight_layout();fig.savefig(plots/f'{reader}_regions.png',dpi=120);plt.close(fig)
-    pd.DataFrame(csvrows).to_csv(run/'regional_erp.csv',index=False)
-    pd.DataFrame(windows).to_csv(run/'subject_window_means.csv',index=False)
-    write_json(run/'comparison_rosters.json',rosters)
+        fig.tight_layout();fig.savefig(plots/name_with_suffix(f'{reader}_regions.png'),dpi=120);plt.close(fig)
+    pd.DataFrame(csvrows).to_csv(run/name_with_suffix('regional_erp.csv'),index=False)
+    pd.DataFrame(windows).to_csv(run/name_with_suffix('subject_window_means.csv'),index=False)
+    write_json(run/name_with_suffix('comparison_rosters.json'),rosters)
     fig,ax=plt.subplots(figsize=(8,8))
     for region in regions:
         subset=montage[montage.region==region]
@@ -141,7 +147,7 @@ def summarize(run,items,montage):
         for row in subset.itertuples():
             ax.text(row.X,row.Y,row.channel,fontsize=5)
     ax.set_aspect('equal');ax.set_xlabel('Native X: right');ax.set_ylabel('Native Y: anterior');ax.legend(fontsize=8)
-    ax.set_title('Native TeCo 126-channel scalp assignments');fig.tight_layout();fig.savefig(plots/'sensor_regions.png',dpi=160);plt.close(fig)
+    ax.set_title('Native TeCo 126-channel scalp assignments');fig.tight_layout();fig.savefig(plots/name_with_suffix('sensor_regions.png'),dpi=160);plt.close(fig)
     return rosters
 
 

@@ -188,6 +188,14 @@ def render_outputs(out, results, tasks, readers, *, teco_only=False):
     before, teco = [teco_saved(records, frame, i) for i in (0, 1)]
     if len(readers) >= 5:
         plot_collection(plots, 'teco', saved=teco, suffix=SUFFIX)
+        from run_teco_erp import summarize as render_compact_frps
+        for task in tasks:
+            records_for_task = [record for record in teco.records if record.task == task]
+            items = [dict(subject=record.subject, counts=dict(zip(GROUPS, record.counts.tolist())))
+                     for record in records_for_task]
+            render_compact_frps(plots / 'compact_frp' / task, items, frame.rename(columns={'labels': 'channel'}),
+                                means={record.subject: record.means for record in records_for_task},
+                                suffix=SUFFIX, task=f'{task} · gaze corrected')
     zuco = None if teco_only else load_saved(results / 'v4_word_erp_compact', 'zuco')
     summary, regions, tests, window_rows, site_rows = [], [], [], [], []
     scope = [('teco', teco, task, f'TeCo task {task[-1]} · gaze corrected') for task in tasks]

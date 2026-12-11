@@ -44,6 +44,5 @@ voltages. The pooled voltage and TeCo-minus-ZuCo maps are descriptive because
 native scales and preprocessing can differ. Regression can also remove neural
 activity associated with gaze. No classifier, RSA, or VAE is run.
 
-The final figure folder and regenerated filenames use the `_gazecorrected`
-suffix on the figures and tables. Drive results are independent of the original
+Regenerated figure and table filenames end in `_gazecorrected`. Drive results are independent of the original
 map/FRP runs. Checkpoints can be reused by rerunning the notebook.
