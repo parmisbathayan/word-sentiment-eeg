@@ -42,7 +42,7 @@ def put_csv(store, name, rows, columns=None):
     store.bytes(name,cache.old.csv_bytes(frame))
 
 
-def label_sources(thesis, meta, revised):
+def label_sources(thesis, meta, revised, *, sentiment_only=False):
     """Use frozen task-1 rosters and quality-screened, occurrence-aligned extra labels."""
     archive = thesis/RESULTS/'trial_archive_125hz'
     output = pd.DataFrame(index=meta.index)
@@ -95,6 +95,8 @@ def label_sources(thesis, meta, revised):
         notes[f'zuco/{task}/sentiment']=dict(**proof,matched=len(rows))
     values=output.sentiment_three_class
     output['neutral_nonneutral']=values.replace({'positive':'nonneutral','negative':'nonneutral'})
+    if sentiment_only:
+        return output, notes
     for name in GRAMMAR:
         output[name]=pd.Series(index=meta.index,dtype=object)
     for dataset, language in [('teco','fa'),('zuco','en')]:
