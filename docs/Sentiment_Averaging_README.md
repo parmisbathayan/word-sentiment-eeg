@@ -49,7 +49,10 @@ consume several GB over the complete E2 grid.
   variant uses contextual labels regardless of lexical agreement. The sentence-level
   variant uses original sentence ratings on content words. It measures sentence
   polarity from fixation EEG. The residualized variant uses log frequency counted
-  once per source occurrence and fits nuisance coefficients on training data.
+  once per normalized spelling at each source occurrence. If a word property
+  cannot be recovered, the residualized models use the training-group median
+  in that fold. A property absent from the entire training fold makes the
+  residualized EEG fit unavailable. Other model variants keep those trials.
 - The all-fixation variant keeps the original eligible first-fixation cohort and
   adds each distinct, valid later fixation it can recover for those occurrences.
   A reader's fixations of one occurrence share a fold assignment. The temporal

@@ -109,6 +109,26 @@ def contextual_and_sentence(thesis, metadata):
     return data
 
 
+def word_properties(meta):
+    identity = meta.word_identity
+    # Readers can have different tokens at the same archived word index.
+    # Count each observed spelling once per source occurrence.
+    key = ['dataset', 'word_identity']
+    tokens = meta.loc[identity.ne('')].drop_duplicates([*key, 'sentence_key', 'word_index'])
+    frequency = tokens.groupby(key).size().reindex(pd.MultiIndex.from_frame(meta[key])).to_numpy(float)
+    empty = pd.Series(np.nan, index=meta.index)
+    length = pd.to_numeric(meta.get('word_length', empty), errors='coerce')
+    native_length = meta.word.astype('string').fillna('').str.len().astype(float)
+    length = length.where(np.isfinite(length) & length.gt(0)).fillna(native_length.where(native_length.gt(0)))
+    position = pd.to_numeric(meta.get('relative_word_position', empty), errors='coerce')
+    ordinal = pd.to_numeric(meta.get('word_position_ordinal', empty), errors='coerce')
+    sentence_length = pd.to_numeric(meta.get('sentence_length', empty), errors='coerce')
+    fallback = ordinal.div((sentence_length - 1).clip(lower=1))
+    fallback = fallback.where(ordinal.ge(0) & ordinal.lt(sentence_length))
+    position = position.where(position.between(0, 1)).fillna(fallback)
+    return np.column_stack((np.ones(len(meta)), length, np.log1p(frequency), position))
+
+
 def load_inputs(thesis, out, initialize=False, exact_windows=False):
     folder = out / 'inputs'
     path = folder / 'features.npz'
@@ -129,16 +149,14 @@ def load_inputs(thesis, out, initialize=False, exact_windows=False):
         label_data, provenance = baseline.label_sources(thesis, m, revised, sentiment_only=True)
         m = contextual_and_sentence(thesis, m)
         m['word_index'] = pd.to_numeric(m.word_index).astype(int)
-        m['word_identity'] = m.word.map(ling.normalize)
+        m['word_identity'] = m.word.fillna('').map(ling.normalize)
         for label in baseline.SENTIMENT:
             m[label] = label_data[label].fillna('')
-        distinct = m.drop_duplicates(['dataset', 'sentence_key', 'word_index'])
-        counts = distinct.groupby(['dataset', 'word_identity']).size()
-        freq = counts.reindex(pd.MultiIndex.from_frame(m[['dataset', 'word_identity']])).to_numpy()
-        nuisance = np.column_stack((np.ones(len(m)), m.word_length.astype(float),
-                                    np.log1p(freq), m.relative_word_position.astype(float)))
-        if not np.isfinite(nuisance).all():
-            raise ValueError('Nonfinite occurrence-level word properties')
+        nuisance = word_properties(m)
+        missing = (~np.isfinite(nuisance[:, 1:])).sum(axis=0)
+        print(f'Word properties still missing after recovery: length {missing[0]}, '
+              f'log frequency {missing[1]}, position {missing[2]}. '
+              'Only the residualized variant uses these properties.', flush=True)
         fields = ['dataset', 'task', 'subject', 'event_id', 'sentence_position', 'sentence_key', 'word_index',
                   'word', 'word_identity', 'onset_sample_sentence_0based', 'signal_sha256', 'epoch_file',
                   'epoch_row', 'lexical_class', 'contextual_word_class', *baseline.SENTIMENT,

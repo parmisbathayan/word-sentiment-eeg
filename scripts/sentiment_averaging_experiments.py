@@ -176,6 +176,20 @@ def scores(matrix):
     return recall.mean(axis=-1), f1.mean(axis=-1)
 
 
+class MissingWordProperties(ValueError):
+    pass
+
+
+def fit_word_residuals(nuisance, groups, train_x):
+    train_w = ling.fast_means(nuisance, groups)
+    if not np.isfinite(train_w).any(axis=0).all():
+        raise MissingWordProperties('No training values for at least one word property')
+    medians = np.nanmedian(train_w, axis=0)
+    train_w = np.where(np.isfinite(train_w), train_w, medians)
+    beta = np.linalg.lstsq(train_w, train_x, rcond=None)[0]
+    return train_x - train_w @ beta, (nuisance, medians, beta)
+
+
 def fit_model(x, groups, y, option, seed, *, pre=False, task=False, dummy=False, nuisance=None):
     truth = group_labels(groups, y)
     if len(groups) > ling.CAP:
@@ -191,10 +205,7 @@ def fit_model(x, groups, y, option, seed, *, pre=False, task=False, dummy=False,
     train_x = ling.fast_means(x, groups)
     correction = None
     if nuisance is not None and option.get('residualize') and not (pre or task or dummy):
-        train_w = ling.fast_means(nuisance, groups)
-        beta = np.linalg.lstsq(train_w, train_x, rcond=None)[0]
-        correction = (nuisance, beta)
-        train_x = train_x - train_w @ beta
+        train_x, correction = fit_word_residuals(nuisance, groups, train_x)
     algorithm = 'dummy' if dummy else f'lr_{option.get("C", 1) if not (pre or task) else 1}'
     estimator = models.estimator(algorithm, len(np.unique(truth)))
     if option.get('pca') and not (pre or task or dummy):
@@ -266,13 +277,18 @@ def regular(study, train, test, spec, seed, fold, totals, errors):
             rng = np.random.default_rng(salt(seed, fold, 'balance', size))
             tr, te = [balanced_groups(groups, y, len(classes), rng) for groups in (tr, te)]
         for name, x in inputs.items():
-            estimator, correction, nfit = fit_model(x, tr, y, option, seed, pre=name == 'pre_onset',
-                                                    dummy=name == 'dummy', task=name == 'task_only',
-                                                    nuisance=study.nuisance)
+            try:
+                estimator, correction, nfit = fit_model(x, tr, y, option, seed, pre=name == 'pre_onset',
+                                                        dummy=name == 'dummy', task=name == 'task_only',
+                                                        nuisance=study.nuisance)
+            except MissingWordProperties as error:
+                errors.setdefault((*key, name), []).append(f'Fold {fold + 1}: {error}')
+                continue
             vector = ling.fast_means(x, te)
             if correction is not None:
-                nuisance, beta = correction
-                vector -= ling.fast_means(nuisance, te) @ beta
+                nuisance, medians, beta = correction
+                test_w = ling.fast_means(nuisance, te)
+                vector -= np.where(np.isfinite(test_w), test_w, medians) @ beta
             truth = group_labels(te, y)
             predicted = estimator.predict(vector).astype(int)
             add_results(totals, (*key, name), confusions(meta, te, truth, predicted, len(classes), breakdowns), nfit)
