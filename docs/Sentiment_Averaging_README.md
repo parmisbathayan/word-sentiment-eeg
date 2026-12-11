@@ -2,12 +2,15 @@
 
 Open the pinned Colab notebook on CPU. Mount the Drive that holds the saved
 `trial_archive_125hz`, `classification_similarity`, and TeCo task 2/3 caches.
-Choose **Run all** in the full-suite notebook for a single runtime. When
-Colab supplies two concurrent CPU runtimes on the account with the Thesis
-Drive, use the worker A and worker B notebooks instead. Choose **Run all** in
-both. They divide the seed jobs without overlap. A prepares the shared inputs
-and writes the combined report. B prepares the exact-window and later-fixation
-features before E3. After the TeCo E3 runs, A tests qualifying settings on ZuCo SR.
+Choose **Run all** in the full-suite notebook for one CPU runtime. With
+concurrent CPU capacity, use the two-worker pair or the five-worker set. Start
+one copy of each notebook in the chosen set and mount the same Thesis folder.
+
+E1–E4 model jobs are divided without overlap. Worker A prepares the common
+inputs once and writes the combined report. In the five-worker version B
+prepares exact windows and C prepares later-fixation features. Both features
+are prepared by B in the two-worker version. A runs the ZuCo follow-up and E5
+when the workers finish their assigned jobs.
 
 | Experiment | What runs | Additional data |
 | --- | --- | --- |
@@ -19,9 +22,7 @@ features before E3. After the TeCo E3 runs, A tests qualifying settings on ZuCo 
 
 The full sweep can take several hours. If Colab disconnects, use **Run all**
 again to resume from the saved Drive checkpoints. If exact-window preparation
-fails, the suite continues and reports which windows were unavailable. Run
-one copy of each worker for a shared output folder. Use the single-runtime
-notebook on its own. CPU times depend on Drive I/O, class support and cohort size.
+fails, the suite continues and reports which windows were unavailable. Use one notebook set at a time for a shared output folder. CPU times depend on Drive I/O, class support and cohort size.
 
 Outputs are in `My Drive/Thesis/Results/word_sentiment_eeg/sentiment_averaging_experiments_v1/`.
 Look for `E1_long.csv.gz` through `E5_long.csv.gz`,

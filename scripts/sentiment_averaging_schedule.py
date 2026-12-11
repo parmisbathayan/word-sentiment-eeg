@@ -1,4 +1,4 @@
-"""Run the complete sentiment suite in one or two Colab CPU runtimes."""
+"""Run the complete sentiment suite on one, two or five Colab CPU runtimes."""
 import json
 from pathlib import Path
 import subprocess
@@ -11,7 +11,7 @@ from sentiment_averaging_inputs import Study, load_inputs, with_refixations
 from word_sentiment_eeg.common import file_digest, write_json
 
 RESULTS = Path('Results/word_sentiment_eeg')
-PARALLEL = 'parallel_two_v1'
+PARALLEL = {2: 'parallel_two_v1', 5: 'parallel_five_v1'}
 
 
 def prepare_refixations(thesis):
@@ -29,13 +29,18 @@ def prepare_refixations(thesis):
         print(f'All-fixation preparation could not finish: {error}', flush=True)
 
 
-def run_suite(thesis, worker='single', progress=run_with_progress):
-    if worker not in ('single', 'A', 'B'):
-        raise ValueError('Worker must be single, A, or B')
+def run_suite(thesis, worker='single', progress=run_with_progress, *, workers=2):
+    if workers not in PARALLEL:
+        raise ValueError('Parallel mode requires 2 or 5 workers')
+    roster = tuple('ABCDE'[:workers])
+    if worker != 'single' and worker not in roster:
+        raise ValueError(f'Unknown worker {worker}; expected one of {roster}')
+    window_worker = 'B'
+    fixation_worker = 'B' if workers == 2 else 'C'
     out = thesis / RESULTS / OUT
     command = [sys.executable, '-u', str(Path(__file__).with_name('sentiment_averaging_experiments.py')),
                '--thesis-root', str(thesis)]
-    signals = out / PARALLEL
+    signals = out / PARALLEL[workers]
     manifest = out / 'inputs/complete.json'
 
     def stage(experiment, name, *options, optional=False):
@@ -48,10 +53,10 @@ def run_suite(thesis, worker='single', progress=run_with_progress):
             print(f'{name} is unavailable. Continuing with the saved inputs that passed validation.', flush=True)
 
     def fit(experiment, index=None, followup=False):
-        suffix = f'_{index}_2' if index is not None else '_0_1'
+        suffix = f'_{index}_{workers}' if index is not None else '_0_1'
         params = ['--minutes', 'inf']
         if index is not None:
-            params += ['--shard', str(index), '--shards', '2']
+            params += ['--shard', str(index), '--shards', str(workers)]
         if followup:
             suffix = '_zuco'
             params += ['--zuco-followup']
@@ -65,7 +70,7 @@ def run_suite(thesis, worker='single', progress=run_with_progress):
     def wait_for(name, peer):
         expected = signals / f'{name}.json'
         failed = signals / f'{peer}_failed.json'
-        print(f'Waiting for worker {peer} to finish {name}. Both notebooks must mount the same Thesis Drive.', flush=True)
+        print(f'Waiting for worker {peer} to finish {name}. All workers must mount the same Thesis folder.', flush=True)
         next_log = time.monotonic() + 60
         while True:
             try:
@@ -101,34 +106,39 @@ def run_suite(thesis, worker='single', progress=run_with_progress):
         report()
         return
 
+    index = roster.index(worker)
     (signals / f'{worker}_failed.json').unlink(missing_ok=True)
     try:
         if worker == 'A':
             stage('prepare', 'Verify_and_prepare_sentiment_inputs')
             stage('E1', 'Initialize_parallel_checkpoint_protocol',
-                  '--shard', '0', '--shards', '2', '--minutes', 'inf', '--max-jobs', '0')
+                  '--shard', '0', '--shards', str(workers), '--minutes', 'inf', '--max-jobs', '0')
             signal('inputs_ready')
-            fit('E1', 0)
-            fit('E2', 0)
-            fit('E4', 0)
-            wait_for('e3_inputs_ready', 'B')
-            fit('E3', 0)
-            wait_for('worker_B_complete', 'B')
+        else:
+            wait_for('inputs_ready', 'A')
+
+        if worker == window_worker:
+            exact_windows()
+            signal('exact_windows_ready')
+        if worker == fixation_worker:
+            progress([sys.executable, '-u', __file__, '--prepare-refixations', str(thesis)],
+                     out / 'status/Prepare_later_fixations.json', activity='Prepare reusable later-fixation inputs')
+            signal('refixations_ready')
+
+        for experiment in ('E1', 'E2', 'E4'):
+            fit(experiment, index)
+        for marker, owner in (('exact_windows_ready', window_worker), ('refixations_ready', fixation_worker)):
+            if owner != worker:
+                wait_for(marker, owner)
+        fit('E3', index)
+
+        if worker == 'A':
+            for peer in roster[1:]:
+                wait_for(f'worker_{peer}_complete', peer)
             fit('E3', None, True)
             fit('E5')
             report()
-            signal('worker_A_complete')
-        else:
-            wait_for('inputs_ready', 'A')
-            fit('E1', 1)
-            fit('E2', 1)
-            exact_windows()
-            progress([sys.executable, '-u', __file__, '--prepare-refixations', str(thesis)],
-                     out / 'status/Prepare_later_fixations.json', activity='Prepare reusable later-fixation inputs')
-            signal('e3_inputs_ready')
-            fit('E3', 1)
-            fit('E4', 1)
-            signal('worker_B_complete')
+        signal(f'worker_{worker}_complete')
     except (Exception, KeyboardInterrupt) as error:
         signal(f'{worker}_failed', str(error) or type(error).__name__)
         raise
