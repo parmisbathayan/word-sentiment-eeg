@@ -2,25 +2,26 @@
 
 Open the pinned Colab notebook on CPU. Mount the Drive that holds the saved
 `trial_archive_125hz`, `classification_similarity`, and TeCo task 2/3 caches.
-Run **Prepare inputs** once. Set **Experiment** to E1 and run the experiment
-cell. Repeat a time-limited batch until it says the selected shard is finished.
-Then select E2, E3, E4 or E5. The report cell refreshes Excel, CSVs and figures
-from the completed checkpoints.
+Choose **Run all** in the full-suite notebook for a single runtime. When
+Colab supplies two concurrent CPU runtimes on the account with the Thesis
+Drive, use the worker A and worker B notebooks instead. Choose **Run all** in
+both. They divide the seed jobs without overlap. A prepares the shared inputs
+and writes the combined report. B prepares the exact-window and later-fixation
+features before E3. After the TeCo E3 runs, A tests qualifying settings on ZuCo SR.
 
 | Experiment | What runs | Additional data |
 | --- | --- | --- |
 | E1 | Full Task 1 and SR references. Thirty TeCo-sized ZuCo draws for each matching method. Ten seeds, three targets, four split types. | The saved EEG and frozen labels. |
 | E2 | Train on 1 or 5 trials per vector. Average linear decision scores over 200 test regroupings per K for the same E1 cohorts. | The same cache. E2 stores the per-trial scores in compressed checkpoints. |
-| E3 | TeCo data, label, regularization, region, feature and averaging variants. After the TeCo runs, enable **ZuCo follow-up** to test up to three qualifying settings per target on SR. | Pooled variants need saved TeCo 2/3 and reviewed labels. Exact windows need the saved 125 Hz epochs, read by the **Prepare exact windows** cell. All-fixation runs need native TeCo Task 1 pickles. |
+| E3 | TeCo data, label, regularization, region, feature and averaging variants. Up to three qualifying settings per target automatically run on SR after the TeCo runs. | Pooled variants need saved TeCo 2/3 and reviewed labels. Exact windows need the saved 125 Hz epochs. All-fixation runs need native TeCo Task 1 pickles. |
 | E4 | 100 label permutations within reader for Task 1 and the first trial-matched SR polarity draw. Test the same K grid. | The same cache. |
 | E5 | Per-reader polarity BA and macro-F1 with the E2 single-trial training setup. It uses any saved E2 decisions for the two full baselines. | The same cache. |
 
-The default batch stops starting new seeds after 25 minutes. One seed in
-progress may finish after that. Preparation and reporting have separate runtimes.
-The full sweep can take multiple batches. Use distinct shard indices if running
-in parallel and finish preparation first. Run only one writer for a given
-experiment, shard and setup. CPU times depend on Drive I/O, class support and
-cohort size.
+The full sweep can take several hours. If Colab disconnects, use **Run all**
+again to resume from the saved Drive checkpoints. If exact-window preparation
+fails, the suite continues and reports which windows were unavailable. Run
+one copy of each worker for a shared output folder. Use the single-runtime
+notebook on its own. CPU times depend on Drive I/O, class support and cohort size.
 
 Outputs are in `My Drive/Thesis/Results/word_sentiment_eeg/sentiment_averaging_experiments_v1/`.
 Look for `E1_long.csv.gz` through `E5_long.csv.gz`,
