@@ -1,4 +1,4 @@
-"""Write the four Colab notebooks from the scripts in this folder."""
+"""Write the Colab notebooks from the scripts in this folder."""
 import json
 from pathlib import Path
 
@@ -36,6 +36,7 @@ NOTEBOOKS = [
     (2, 'gaze_window', 'EEG only while looking at the word', False),
     (3, 'rsa_more', 'More RSA: sentences, time, readers', False),
     (4, 'vae_checks', 'VAE checks: language in the embedding, one language from the other', True),
+    (5, 'rsa_all_readers', 'RSA with and without held-out readers', True),
 ]
 
 # small settings for the first run, which only checks that nothing crashes
@@ -44,6 +45,7 @@ QUICK = {
     'gaze_window': "keep_folder=True, seeds=1, sizes=[1, 40, 'max40'], splits=('reader',)",
     'rsa_more': 'shuffles=99, splits=2, regroupings=1',
     'vae_checks': 'constants=dict(LIMIT=0, RAMP=2), epochs=4, swaps=99, shuffles=20, groupings=1',
+    'rsa_all_readers': 'swaps=99, regroupings=1, loss_epochs=2',
 }
 
 
