@@ -33,6 +33,12 @@ OLD = [
     ('zuco', 'sentiment_three_class', 'normal', 'eeg', {'1': 34.32, '40': 37.74, 'max40': 38.36}),
 ]
 
+# The same with C = 0.01, the best ZuCo setup so far.
+OLD_STRONG = [
+    ('teco', 'neutral_nonneutral', 'normal', 'eeg', {'1': 52.37, '40': 63.49, 'max40': 64.46}),
+    ('zuco', 'neutral_nonneutral', 'normal', 'eeg', {'1': 51.38, '40': 56.26, 'max40': 55.81}),
+]
+
 
 def load_study(meta, data, dataset, target):
     from sentiment_averaging_inputs import Study
@@ -94,12 +100,12 @@ def trial_sets(study, cells, split, train, test, seed, fold):
     return {'normal': (train, test), 'balanced': (even_train, even_test), 'cut': (cut_train, cut_test)}
 
 
-def one_fit(study, name, train, test, seed, remove):
+def one_fit(study, name, train, test, seed, remove, C=1):
     """Same classifier as before. `remove` takes the word properties out with the training regression."""
     import linguistic_targets as ling
     import sentiment_averaging_experiments as old
     x, y = study.x[name], study.y
-    model, correction, fitted = old.fit_model(x, train, y, {'residualize': remove}, seed, nuisance=study.nuisance)
+    model, correction, fitted = old.fit_model(x, train, y, {'residualize': remove, 'C': C}, seed, nuisance=study.nuisance)
     values = ling.fast_means(x, test)
     if correction is not None:
         nuisance, medians, beta = correction
@@ -122,7 +128,7 @@ def class_summary(study, rows):
     return result
 
 
-def run_seed(study, split, number, sizes, path):
+def run_seed(study, split, number, sizes, path, C=1):
     import sentiment_averaging_experiments as old
     seed = old.salt('outer', split, number)
     totals, problems, tests = {}, {}, {}
@@ -150,7 +156,7 @@ def run_seed(study, split, number, sizes, path):
                                 problems.setdefault(key, why)
                                 continue
                             try:
-                                matrix, fitted = one_fit(study, name, a, b, seed, kind == 'removed')
+                                matrix, fitted = one_fit(study, name, a, b, seed, kind == 'removed', C)
                             except old.MissingWordProperties as error:
                                 problems.setdefault(key, str(error))
                                 continue
@@ -207,11 +213,11 @@ def summarize(parts, seeds):
     return pd.DataFrame(result)[COLUMNS].round(4), balance_table.round(4)
 
 
-def compare(scores):
+def compare(scores, old=OLD):
     """The normal and removed runs repeat old ones, so they should land on the old numbers."""
     table = scores[scores.split == 'reader'].set_index(['dataset', 'target', 'condition', 'input', 'K']).ba_mean
     rows = [dict(dataset=d, target=t, condition=c, input=i, K=k, old=value, new=round(table[d, t, c, i, k], 2))
-            for d, t, c, i, values in OLD for k, value in values.items() if (d, t, c, i, k) in table.index]
+            for d, t, c, i, values in old for k, value in values.items() if (d, t, c, i, k) in table.index]
     frame = pd.DataFrame(rows, columns=['dataset', 'target', 'condition', 'input', 'K', 'old', 'new'])
     print('\nCheck against the old run (unseen readers)')
     print(frame.to_string(index=False))
@@ -221,7 +227,8 @@ def compare(scores):
     return rows
 
 
-def run(thesis, seeds=common.SEEDS, sizes=None, languages=LANGUAGES, targets=TARGETS, splits=SPLITS, jobs=None):
+def run(thesis, seeds=common.SEEDS, sizes=None, languages=LANGUAGES, targets=TARGETS, splits=SPLITS, jobs=None,
+        C=1, number=1):
     import sentiment_averaging_experiments as old
     from word_sentiment_eeg.common import digest
     sizes = list(sizes or old.K)
@@ -244,7 +251,7 @@ def run(thesis, seeds=common.SEEDS, sizes=None, languages=LANGUAGES, targets=TAR
                 paths = [out / 'parts' / version / f'{dataset}_{target}_{split}_{s}.json' for s in range(seeds)]
                 todo = [s for s, path in enumerate(paths) if not finished(path)]
                 Parallel(n_jobs=jobs or min(2, os.cpu_count() or 1))(
-                    delayed(run_seed)(study, split, s, sizes, paths[s]) for s in todo)
+                    delayed(run_seed)(study, split, s, sizes, paths[s], C) for s in todo)
                 parts[dataset, target, split] = paths
                 print(f'  {len(parts)}/{total} {split}: {len(todo)} seeds run, {seeds - len(todo)} already saved',
                       flush=True)
@@ -253,7 +260,7 @@ def run(thesis, seeds=common.SEEDS, sizes=None, languages=LANGUAGES, targets=TAR
     common.save(out, 'balance.csv', words)
     status = scores.status.value_counts().to_dict()
     print('Rows by status:', status)
-    notes = dict(seeds=seeds, average_sizes=list(map(str, sizes)), test='3 folds, scores pooled over the folds of a seed',
+    notes = dict(seeds=seeds, C=C, average_sizes=list(map(str, sizes)), test='3 folds, scores pooled over the folds of a seed',
                  score='balanced accuracy in percent, mean over seeds in which all folds could be scored',
                  n_averages='test averages in all 3 folds', n_train='training averages in one fold, at most 10000',
                  balanced='same number of trials per class for each reader, word length, count in the dataset and '
@@ -264,8 +271,8 @@ def run(thesis, seeds=common.SEEDS, sizes=None, languages=LANGUAGES, targets=TAR
                                  'class means and the word property means nearly coincide; compare balanced with cut there. '
                                  'With max40 it can also land a few points above chance without any sentiment effect; '
                                  'use 40 instead',
-                 trials=dropped, status=status, check_with_old_run=compare(scores))
-    return common.finish(out, 1, notes)
+                 trials=dropped, status=status, check_with_old_run=compare(scores, OLD if C == 1 else OLD_STRONG))
+    return common.finish(out, number, notes)
 
 
 def show(thesis):

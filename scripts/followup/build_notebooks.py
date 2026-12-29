@@ -37,6 +37,7 @@ NOTEBOOKS = [
     (3, 'rsa_more', 'More RSA: sentences, time, readers', False),
     (4, 'vae_checks', 'VAE checks: language in the embedding, one language from the other', True),
     (5, 'rsa_all_readers', 'RSA with and without held-out readers', True),
+    (6, 'zuco_best_case', "Word properties in ZuCo's best case", False),
 ]
 
 # small settings for the first run, which only checks that nothing crashes
@@ -46,7 +47,10 @@ QUICK = {
     'rsa_more': 'shuffles=99, splits=2, regroupings=1',
     'vae_checks': 'constants=dict(LIMIT=0, RAMP=2), epochs=4, swaps=99, shuffles=20, groupings=1',
     'rsa_all_readers': 'swaps=99, regroupings=1, loss_epochs=2',
+    'zuco_best_case': "seeds=1, sizes=[1, 40, 'max40'], splits=('reader',)",
 }
+# scripts that a notebook needs besides its own
+ALSO = {'zuco_best_case': ['word_properties']}
 
 
 def cell(kind, text):
@@ -59,7 +63,7 @@ def cell(kind, text):
 def build(number, module, title, gpu):
     intro = (HERE / f'{module}.md').read_text()
     cells = [cell('markdown', f'# {number}. {title}\n\n{intro}'), cell('code', SETUP)]
-    for name in ('common', module):
+    for name in ('common', *ALSO.get(module, []), module):
         cells.append(cell('code', f'%%writefile /content/followup/{name}.py\n' + (HERE / f'{name}.py').read_text()))
     cells.append(cell('code', f'import common, {module}\n\ncommon.add_repo(REPO)\n'
                               f'common.quick({module}, THESIS, {QUICK[module]})'))
